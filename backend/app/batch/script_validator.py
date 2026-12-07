@@ -8,6 +8,13 @@ from typing import Any
 from app.programs.profiles import ProgramProfile, validate_program_profile
 
 
+# Radio programs repeat transition -> news once per article, so these kinds are
+# judged per contiguous block rather than as one program-wide total.
+_RADIO_REPEATABLE_KINDS = frozenset({"transition", "news"})
+# A repeatable kind that may be absent (the first article needs no transition).
+_RADIO_OPTIONAL_KINDS = frozenset({"transition"})
+
+
 class ScriptValidator:
     """Run profile-specific checks while retaining legacy checker adapters."""
 
@@ -31,6 +38,16 @@ class ScriptValidator:
         # opts into segment IDs, validate every row and infer missing IDs from
         # section so partial metadata cannot disable the structural checks.
         has_profile_segments = not lines or has_any_profile_segments or has_repeated_kinds
+        repeatable_ids = {
+            segment.id for segment in self.profile.segments
+            if self.profile.kind == "radio" and segment.kind in _RADIO_REPEATABLE_KINDS
+        }
+        # Repeatable segments share one order slot so transition/news may
+        # alternate freely between intro and discussion.
+        repeatable_order = min(
+            (s.order for s in self.profile.segments if s.id in repeatable_ids),
+            default=0,
+        )
         blocks: list[tuple[str, str, list[int]]] = []
         current_segment_id: str | None = None
         current_kind: str | None = None
@@ -105,7 +122,7 @@ class ScriptValidator:
                     blocks.append((current_segment_id or "", current_kind, current_indices))
                 current_segment_id, current_kind, current_indices = segment.id, segment.kind, []
             current_indices.append(index)
-            primary_orders.append(segment.order)
+            primary_orders.append(repeatable_order if segment.id in repeatable_ids else segment.order)
 
         if current_kind is not None:
             blocks.append((current_segment_id or "", current_kind, current_indices))
@@ -119,6 +136,27 @@ class ScriptValidator:
             ))
 
         for segment in self.profile.segments if has_profile_segments else ():
+            if segment.id in repeatable_ids:
+                block_list = [
+                    block_indices for block_id, _, block_indices in blocks
+                    if block_id == segment.id
+                ]
+                if not block_list and segment.kind not in _RADIO_OPTIONAL_KINDS:
+                    issues.append(self._issue(
+                        "SEGMENT_LINE_COUNT",
+                        f"{segment.id}（{segment.kind}）セグメントがありません（1ブロック以上必要です）",
+                        [],
+                    ))
+                for block_indices in block_list:
+                    count = len(block_indices)
+                    if segment.min_lines <= count <= segment.max_lines:
+                        continue
+                    issues.append(self._issue(
+                        "SEGMENT_LINE_COUNT",
+                        f"{segment.id}（{segment.kind}）セグメントのブロックが{count}行です（1ブロックあたり{segment.min_lines}〜{segment.max_lines}行である必要があります）",
+                        block_indices,
+                    ))
+                continue
             indices = [
                 index for block_id, _, block_indices in blocks
                 if block_id == segment.id for index in block_indices

@@ -362,3 +362,62 @@ def test_final_validation_uses_profile_speaker_keys():
     result = validate_final_script(lines, commentary=True, style="solo", program_profile=COMMENTARY_ONE_PERSON)
     grammar_issue = next(issue for issue in result["critical_issues"] if issue["code"] == "GRAMMAR_BREAKDOWN")
     assert grammar_issue["line_indices"] == [0]
+
+
+def _radio_lines(blocks):
+    """blocks: list of (section, count); segment id equals section."""
+    return [
+        {"speaker": "male" if i % 2 == 0 else "female", "section": sec, "segment": sec, "text": "本文です。"}
+        for sec, count in blocks for i in range(count)
+    ]
+
+
+def _radio_codes(blocks):
+    findings = ScriptValidator(RADIO_TWO_PERSON).validate_structure(_radio_lines(blocks))
+    return [f["code"] for f in findings if f["code"] in {"SEGMENT_ORDER", "SEGMENT_LINE_COUNT"}]
+
+
+def _articles(n, trans=2, news=7):
+    return [b for _ in range(n) for b in (("transition", trans), ("news", news))]
+
+
+def test_radio_multi_article_structure_passes_like_ep665():
+    blocks = [("intro", 4), *_articles(3), ("discussion", 7), ("outro", 5)]
+    assert _radio_codes(blocks) == []
+
+
+def test_radio_single_article_and_missing_transition_pass():
+    assert _radio_codes([("intro", 4), *_articles(1), ("discussion", 7), ("outro", 5)]) == []
+    assert _radio_codes([("intro", 4), ("news", 7), ("discussion", 7), ("outro", 5)]) == []
+
+
+def test_radio_news_block_bounds_are_per_block():
+    for bad in (9, 3):
+        blocks = [("intro", 4), *_articles(2), ("transition", 2), ("news", bad),
+                  ("discussion", 7), ("outro", 5)]
+        assert _radio_codes(blocks) == ["SEGMENT_LINE_COUNT"]
+    assert _radio_codes([("intro", 4), *_articles(1, news=8), *_articles(1, news=4),
+                         ("discussion", 7), ("outro", 5)]) == []
+
+
+def test_radio_transition_block_over_two_lines_fails():
+    blocks = [("intro", 4), *_articles(1, trans=3), ("discussion", 7), ("outro", 5)]
+    assert _radio_codes(blocks) == ["SEGMENT_LINE_COUNT"]
+
+
+def test_radio_order_violations_fail():
+    assert "SEGMENT_ORDER" in _radio_codes(
+        [("intro", 4), ("discussion", 7), *_articles(1), ("outro", 5)])
+    assert "SEGMENT_ORDER" in _radio_codes(
+        [("outro", 5), ("intro", 4), *_articles(1), ("discussion", 7)])
+
+
+def test_radio_without_news_block_fails():
+    codes = _radio_codes([("intro", 4), ("transition", 2), ("discussion", 7), ("outro", 5)])
+    assert codes == ["SEGMENT_LINE_COUNT"]
+    assert _radio_codes([("intro", 4), ("discussion", 7), ("outro", 5)]) == ["SEGMENT_LINE_COUNT"]
+
+
+def test_radio_fixed_segments_still_judged_by_total_lines():
+    blocks = [("intro", 6), *_articles(1), ("discussion", 7), ("outro", 5)]
+    assert _radio_codes(blocks) == ["SEGMENT_LINE_COUNT"]
