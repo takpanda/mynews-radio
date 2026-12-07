@@ -603,3 +603,38 @@ def test_fifty_article_case_is_inspected_without_collapsing_distinct_articles():
     findings = article_recurrence_issues(lines, summaries)
 
     assert findings == []
+
+
+def _radio_profile_lines(news_ids, discussion_id=2):
+    """intro 4 / news blocks of 7 / discussion 4 / outro 4 with segment IDs."""
+    def rows(section, count, article_id):
+        return [
+            {**_line(section, f"{section}の{n}です。", speaker="male" if n % 2 == 0 else "female",
+                     article_id=article_id), "segment": section}
+            for n in range(count)
+        ]
+    lines = rows("intro", 4, None)
+    for article_id in news_ids:
+        lines += rows("news", 7, article_id)
+    lines += rows("discussion", 4, discussion_id)
+    outro = rows("outro", 4, None)
+    outro[1]["text"] = "今日は記事2を振り返りました。"
+    outro[2]["text"] = "みなさんはどう感じましたか？"
+    outro[3]["text"] = "それではまた明日、お会いしましょう。"
+    return lines + outro
+
+
+def test_second_article_without_transition_passes_final_validation():
+    from app.batch import final_validation
+    from app.programs.profiles import RADIO_TWO_PERSON
+
+    lines = _radio_profile_lines([1, 2])
+    with patch.object(final_validation, "lint_script", return_value=[]):
+        result = final_validation.validate_final_script(
+            lines, expected_discussion_article_id=2, program_profile=RADIO_TWO_PERSON,
+        )
+    codes = {f["code"] for f in result["critical_issues"]}
+    assert "SEGMENT_LINE_COUNT" not in codes
+    assert "SEGMENT_ORDER" not in codes
+    assert "DISCUSSION_LAYOUT" not in codes
+    assert result["can_synthesize"] is True

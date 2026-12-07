@@ -8,6 +8,13 @@ from typing import Any
 from app.programs.profiles import ProgramProfile, validate_program_profile
 
 
+# Radio programs repeat transition -> news once per article, so these kinds are
+# judged per contiguous block rather than as one program-wide total.
+_RADIO_REPEATABLE_KINDS = frozenset({"transition", "news"})
+# A repeatable kind that may be absent (the first article needs no transition).
+_RADIO_OPTIONAL_KINDS = frozenset({"transition"})
+
+
 class ScriptValidator:
     """Run profile-specific checks while retaining legacy checker adapters."""
 
@@ -31,11 +38,22 @@ class ScriptValidator:
         # opts into segment IDs, validate every row and infer missing IDs from
         # section so partial metadata cannot disable the structural checks.
         has_profile_segments = not lines or has_any_profile_segments or has_repeated_kinds
+        repeatable_ids = {
+            segment.id for segment in self.profile.segments
+            if self.profile.kind == "radio" and segment.kind in _RADIO_REPEATABLE_KINDS
+        }
+        # Articles repeat the span from the first to the last repeatable segment
+        # in definition order. Order may step back only into a repeatable
+        # segment while still inside that span; everything else stays monotonic.
+        repeatable_orders = [s.order for s in self.profile.segments if s.id in repeatable_ids]
+        span = (min(repeatable_orders), max(repeatable_orders)) if repeatable_orders else None
         blocks: list[tuple[str, str, list[int]]] = []
         current_segment_id: str | None = None
         current_kind: str | None = None
         current_indices: list[int] = []
         primary_orders: list[int] = []
+        primary_ids: list[str] = []
+        current_article_id: Any = None
 
         for index, line in enumerate(lines):
             if not isinstance(line, dict):
@@ -100,17 +118,46 @@ class ScriptValidator:
                     f"{segment.kind}セグメントに話者 {speaker!r} は指定されていません",
                     [index],
                 ))
+            article_id = line.get("article_id")
+            # Consecutive news rows of different articles are separate blocks
+            # even without a transition between them. Rows without article_id
+            # stay in the current block (boundary = last known article_id).
+            new_article = (
+                segment.kind == "news" and segment.id in repeatable_ids
+                and current_segment_id == segment.id
+                and article_id is not None and current_article_id is not None
+                and article_id != current_article_id
+            )
             if current_segment_id != segment.id:
+                # A new segment ID starts a fresh block; do not inherit the
+                # previous block's article_id.
+                current_article_id = None
+            if segment.kind == "news" and segment.id in repeatable_ids:
+                current_article_id = article_id if article_id is not None else current_article_id
+            else:
+                current_article_id = None
+            if current_segment_id != segment.id or new_article:
                 if current_kind is not None:
                     blocks.append((current_segment_id or "", current_kind, current_indices))
                 current_segment_id, current_kind, current_indices = segment.id, segment.kind, []
             current_indices.append(index)
             primary_orders.append(segment.order)
+            primary_ids.append(segment.id)
 
         if current_kind is not None:
             blocks.append((current_segment_id or "", current_kind, current_indices))
 
-        if has_profile_segments and primary_orders != sorted(primary_orders):
+        def order_broken() -> bool:
+            for i in range(1, len(primary_orders)):
+                prev, cur = primary_orders[i - 1], primary_orders[i]
+                if cur >= prev:
+                    continue
+                if span and primary_ids[i] in repeatable_ids and span[0] <= prev <= span[1]:
+                    continue
+                return True
+            return False
+
+        if has_profile_segments and order_broken():
             indexes = [index for _, _, block_indices in blocks for index in block_indices]
             issues.append(self._issue(
                 "SEGMENT_ORDER",
@@ -119,6 +166,27 @@ class ScriptValidator:
             ))
 
         for segment in self.profile.segments if has_profile_segments else ():
+            if segment.id in repeatable_ids:
+                block_list = [
+                    block_indices for block_id, _, block_indices in blocks
+                    if block_id == segment.id
+                ]
+                if not block_list and segment.kind not in _RADIO_OPTIONAL_KINDS:
+                    issues.append(self._issue(
+                        "SEGMENT_LINE_COUNT",
+                        f"{segment.id}（{segment.kind}）セグメントがありません（1ブロック以上必要です）",
+                        [],
+                    ))
+                for block_indices in block_list:
+                    count = len(block_indices)
+                    if segment.min_lines <= count <= segment.max_lines:
+                        continue
+                    issues.append(self._issue(
+                        "SEGMENT_LINE_COUNT",
+                        f"{segment.id}（{segment.kind}）セグメントのブロックが{count}行です（1ブロックあたり{segment.min_lines}〜{segment.max_lines}行である必要があります）",
+                        block_indices,
+                    ))
+                continue
             indices = [
                 index for block_id, _, block_indices in blocks
                 if block_id == segment.id for index in block_indices

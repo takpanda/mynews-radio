@@ -362,3 +362,140 @@ def test_final_validation_uses_profile_speaker_keys():
     result = validate_final_script(lines, commentary=True, style="solo", program_profile=COMMENTARY_ONE_PERSON)
     grammar_issue = next(issue for issue in result["critical_issues"] if issue["code"] == "GRAMMAR_BREAKDOWN")
     assert grammar_issue["line_indices"] == [0]
+
+
+def _radio_lines(blocks):
+    """blocks: list of (section, count); segment id equals section."""
+    return [
+        {"speaker": "male" if i % 2 == 0 else "female", "section": sec, "segment": sec, "text": "本文です。"}
+        for sec, count in blocks for i in range(count)
+    ]
+
+
+def _radio_codes(blocks):
+    findings = ScriptValidator(RADIO_TWO_PERSON).validate_structure(_radio_lines(blocks))
+    return [f["code"] for f in findings if f["code"] in {"SEGMENT_ORDER", "SEGMENT_LINE_COUNT"}]
+
+
+def _articles(n, trans=2, news=7):
+    return [b for _ in range(n) for b in (("transition", trans), ("news", news))]
+
+
+def test_radio_multi_article_structure_passes_like_ep665():
+    blocks = [("intro", 4), *_articles(3), ("discussion", 7), ("outro", 5)]
+    assert _radio_codes(blocks) == []
+
+
+def test_radio_single_article_and_missing_transition_pass():
+    assert _radio_codes([("intro", 4), *_articles(1), ("discussion", 7), ("outro", 5)]) == []
+    assert _radio_codes([("intro", 4), ("news", 7), ("discussion", 7), ("outro", 5)]) == []
+
+
+def test_radio_news_block_bounds_are_per_block():
+    for bad in (9, 3):
+        blocks = [("intro", 4), *_articles(2), ("transition", 2), ("news", bad),
+                  ("discussion", 7), ("outro", 5)]
+        assert _radio_codes(blocks) == ["SEGMENT_LINE_COUNT"]
+    assert _radio_codes([("intro", 4), *_articles(1, news=8), *_articles(1, news=4),
+                         ("discussion", 7), ("outro", 5)]) == []
+
+
+def test_radio_transition_block_over_two_lines_fails():
+    blocks = [("intro", 4), *_articles(1, trans=3), ("discussion", 7), ("outro", 5)]
+    assert _radio_codes(blocks) == ["SEGMENT_LINE_COUNT"]
+
+
+def test_radio_order_violations_fail():
+    assert "SEGMENT_ORDER" in _radio_codes(
+        [("intro", 4), ("discussion", 7), *_articles(1), ("outro", 5)])
+    assert "SEGMENT_ORDER" in _radio_codes(
+        [("outro", 5), ("intro", 4), *_articles(1), ("discussion", 7)])
+
+
+def test_radio_without_news_block_fails():
+    codes = _radio_codes([("intro", 4), ("transition", 2), ("discussion", 7), ("outro", 5)])
+    assert codes == ["SEGMENT_LINE_COUNT"]
+    assert _radio_codes([("intro", 4), ("discussion", 7), ("outro", 5)]) == ["SEGMENT_LINE_COUNT"]
+
+
+def test_radio_fixed_segments_still_judged_by_total_lines():
+    blocks = [("intro", 6), *_articles(1), ("discussion", 7), ("outro", 5)]
+    assert _radio_codes(blocks) == ["SEGMENT_LINE_COUNT"]
+
+
+def _headline_profile():
+    return replace(
+        RADIO_TWO_PERSON,
+        id="radio_headline_custom",
+        segments=(
+            ProgramSegment("intro", "intro", 0, 1, 5, ("male", "female")),
+            ProgramSegment("transition", "transition", 1, 1, 2, ("male", "female")),
+            ProgramSegment("headline", "headline", 2, 1, 3, ("male", "female")),
+            ProgramSegment("news", "news", 3, 4, 8, ("male", "female")),
+            ProgramSegment("discussion", "discussion", 4, 4, 8, ("male", "female")),
+            ProgramSegment("outro", "outro", 5, 4, 6, ("male", "female")),
+        ),
+    )
+
+
+def _custom_codes(blocks):
+    findings = ScriptValidator(_headline_profile()).validate_structure(_radio_lines(blocks))
+    return [f["code"] for f in findings if f["code"] == "SEGMENT_ORDER"]
+
+
+def test_custom_radio_profile_keeps_definition_order_across_repeat_span():
+    tail = [("discussion", 4), ("outro", 4)]
+    ok = [("intro", 2), ("transition", 1), ("headline", 1), ("news", 4), *tail]
+    assert _custom_codes(ok) == []
+    two = [("intro", 2), ("transition", 1), ("headline", 1), ("news", 4),
+           ("transition", 1), ("headline", 1), ("news", 4), *tail]
+    assert _custom_codes(two) == []
+    swapped = [("intro", 2), ("transition", 1), ("news", 4), ("headline", 1), *tail]
+    assert _custom_codes(swapped) == ["SEGMENT_ORDER"]
+
+
+def test_consecutive_news_of_different_articles_are_separate_blocks():
+    lines = _radio_lines([("intro", 4), ("news", 14), ("discussion", 7), ("outro", 5)])
+    for i, line in enumerate(lines):
+        if line["section"] == "news":
+            line["article_id"] = 1 if i < 4 + 7 else 2
+    findings = ScriptValidator(RADIO_TWO_PERSON).validate_structure(lines)
+    assert [f["code"] for f in findings] == []
+
+
+def test_consecutive_transitions_of_different_articles_count_as_one_block():
+    lines = _radio_lines([("intro", 4), ("news", 7), ("transition", 3), ("discussion", 7), ("outro", 5)])
+    for i, line in enumerate(l for l in lines if l["section"] == "transition"):
+        line["article_id"] = i + 10
+    findings = ScriptValidator(RADIO_TWO_PERSON).validate_structure(lines)
+    assert [f["code"] for f in findings] == ["SEGMENT_LINE_COUNT"]
+
+
+def test_news_rows_without_article_id_stay_in_current_block():
+    lines = _radio_lines([("intro", 4), ("news", 12), ("discussion", 7), ("outro", 5)])
+    ids = [1] * 4 + [None] + [2] * 7
+    for line, article_id in zip((l for l in lines if l["section"] == "news"), ids):
+        line["article_id"] = article_id
+    findings = ScriptValidator(RADIO_TWO_PERSON).validate_structure(lines)
+    assert [f["code"] for f in findings] == []  # blocks of 5 and 7 lines
+
+
+def test_article_id_does_not_carry_over_between_news_segments():
+    profile = replace(
+        RADIO_TWO_PERSON,
+        id="radio_two_news",
+        segments=(
+            ProgramSegment("intro", "intro", 0, 4, 5, ("male", "female")),
+            ProgramSegment("news_a", "news", 1, 4, 8, ("male", "female")),
+            ProgramSegment("news_b", "news", 2, 4, 8, ("male", "female")),
+            ProgramSegment("outro", "outro", 3, 4, 6, ("male", "female")),
+        ),
+    )
+    plan = [("intro", "intro", 4, None), ("news", "news_a", 4, 1),
+            ("news", "news_b", 1, None), ("news", "news_b", 7, 2), ("outro", "outro", 5, None)]
+    lines = [
+        {"speaker": "male", "section": sec, "segment": seg, "article_id": aid, "text": "本文です。"}
+        for sec, seg, count, aid in plan for _ in range(count)
+    ]
+    findings = ScriptValidator(profile).validate_structure(lines)
+    assert [f["code"] for f in findings] == []
