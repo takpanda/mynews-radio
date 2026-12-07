@@ -120,13 +120,15 @@ class ScriptValidator:
                 ))
             article_id = line.get("article_id")
             # Consecutive news rows of different articles are separate blocks
-            # even without a transition between them.
+            # even without a transition between them. Rows without article_id
+            # stay in the current block (boundary = last known article_id).
             new_article = (
-                segment.id in repeatable_ids and current_segment_id == segment.id
+                segment.kind == "news" and segment.id in repeatable_ids
+                and current_segment_id == segment.id
                 and article_id is not None and current_article_id is not None
                 and article_id != current_article_id
             )
-            if segment.id in repeatable_ids:
+            if segment.kind == "news" and segment.id in repeatable_ids:
                 current_article_id = article_id if article_id is not None else current_article_id
             else:
                 current_article_id = None

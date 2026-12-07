@@ -461,3 +461,20 @@ def test_consecutive_news_of_different_articles_are_separate_blocks():
             line["article_id"] = 1 if i < 4 + 7 else 2
     findings = ScriptValidator(RADIO_TWO_PERSON).validate_structure(lines)
     assert [f["code"] for f in findings] == []
+
+
+def test_consecutive_transitions_of_different_articles_count_as_one_block():
+    lines = _radio_lines([("intro", 4), ("news", 7), ("transition", 3), ("discussion", 7), ("outro", 5)])
+    for i, line in enumerate(l for l in lines if l["section"] == "transition"):
+        line["article_id"] = i + 10
+    findings = ScriptValidator(RADIO_TWO_PERSON).validate_structure(lines)
+    assert [f["code"] for f in findings] == ["SEGMENT_LINE_COUNT"]
+
+
+def test_news_rows_without_article_id_stay_in_current_block():
+    lines = _radio_lines([("intro", 4), ("news", 12), ("discussion", 7), ("outro", 5)])
+    ids = [1] * 4 + [None] + [2] * 7
+    for line, article_id in zip((l for l in lines if l["section"] == "news"), ids):
+        line["article_id"] = article_id
+    findings = ScriptValidator(RADIO_TWO_PERSON).validate_structure(lines)
+    assert [f["code"] for f in findings] == []  # blocks of 5 and 7 lines
