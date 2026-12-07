@@ -478,3 +478,24 @@ def test_news_rows_without_article_id_stay_in_current_block():
         line["article_id"] = article_id
     findings = ScriptValidator(RADIO_TWO_PERSON).validate_structure(lines)
     assert [f["code"] for f in findings] == []  # blocks of 5 and 7 lines
+
+
+def test_article_id_does_not_carry_over_between_news_segments():
+    profile = replace(
+        RADIO_TWO_PERSON,
+        id="radio_two_news",
+        segments=(
+            ProgramSegment("intro", "intro", 0, 4, 5, ("male", "female")),
+            ProgramSegment("news_a", "news", 1, 4, 8, ("male", "female")),
+            ProgramSegment("news_b", "news", 2, 4, 8, ("male", "female")),
+            ProgramSegment("outro", "outro", 3, 4, 6, ("male", "female")),
+        ),
+    )
+    plan = [("intro", "intro", 4, None), ("news", "news_a", 4, 1),
+            ("news", "news_b", 1, None), ("news", "news_b", 7, 2), ("outro", "outro", 5, None)]
+    lines = [
+        {"speaker": "male", "section": sec, "segment": seg, "article_id": aid, "text": "本文です。"}
+        for sec, seg, count, aid in plan for _ in range(count)
+    ]
+    findings = ScriptValidator(profile).validate_structure(lines)
+    assert [f["code"] for f in findings] == []

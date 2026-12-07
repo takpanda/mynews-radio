@@ -128,6 +128,10 @@ class ScriptValidator:
                 and article_id is not None and current_article_id is not None
                 and article_id != current_article_id
             )
+            if current_segment_id != segment.id:
+                # A new segment ID starts a fresh block; do not inherit the
+                # previous block's article_id.
+                current_article_id = None
             if segment.kind == "news" and segment.id in repeatable_ids:
                 current_article_id = article_id if article_id is not None else current_article_id
             else:
