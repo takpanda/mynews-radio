@@ -603,3 +603,28 @@ def test_fifty_article_case_is_inspected_without_collapsing_distinct_articles():
     findings = article_recurrence_issues(lines, summaries)
 
     assert findings == []
+
+
+def test_second_article_without_transition_passes_final_validation():
+    from app.batch import final_validation
+
+    lines = [_line("intro", "「ニュースのとなり」の時間です。", article_id=None)]
+    for article_id in (1, 2):
+        lines += [
+            _line("news", f"記事{article_id}の{n}です。", speaker="male" if n % 2 else "female", article_id=article_id)
+            for n in range(7)
+        ]
+    lines += [
+        _line("discussion", f"記事2の論点{n}です。", speaker="male" if n % 2 else "female", article_id=2)
+        for n in range(4)
+    ]
+    lines += [
+        _line("outro", "今日は記事2を振り返りました。", article_id=None),
+        _line("outro", "みなさんはどう感じましたか？", speaker="female", article_id=None),
+        _line("outro", "それではまた明日、お会いしましょう。", article_id=None),
+    ]
+    with patch.object(final_validation, "lint_script", return_value=[]):
+        result = final_validation.validate_final_script(lines, expected_discussion_article_id=2)
+    codes = {f["code"] for f in result["critical_issues"]}
+    assert "SEGMENT_LINE_COUNT" not in codes
+    assert "DISCUSSION_LAYOUT" not in codes

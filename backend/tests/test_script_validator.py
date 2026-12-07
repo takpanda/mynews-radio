@@ -421,3 +421,43 @@ def test_radio_without_news_block_fails():
 def test_radio_fixed_segments_still_judged_by_total_lines():
     blocks = [("intro", 6), *_articles(1), ("discussion", 7), ("outro", 5)]
     assert _radio_codes(blocks) == ["SEGMENT_LINE_COUNT"]
+
+
+def _headline_profile():
+    return replace(
+        RADIO_TWO_PERSON,
+        id="radio_headline_custom",
+        segments=(
+            ProgramSegment("intro", "intro", 0, 1, 5, ("male", "female")),
+            ProgramSegment("transition", "transition", 1, 1, 2, ("male", "female")),
+            ProgramSegment("headline", "headline", 2, 1, 3, ("male", "female")),
+            ProgramSegment("news", "news", 3, 4, 8, ("male", "female")),
+            ProgramSegment("discussion", "discussion", 4, 4, 8, ("male", "female")),
+            ProgramSegment("outro", "outro", 5, 4, 6, ("male", "female")),
+        ),
+    )
+
+
+def _custom_codes(blocks):
+    findings = ScriptValidator(_headline_profile()).validate_structure(_radio_lines(blocks))
+    return [f["code"] for f in findings if f["code"] == "SEGMENT_ORDER"]
+
+
+def test_custom_radio_profile_keeps_definition_order_across_repeat_span():
+    tail = [("discussion", 4), ("outro", 4)]
+    ok = [("intro", 2), ("transition", 1), ("headline", 1), ("news", 4), *tail]
+    assert _custom_codes(ok) == []
+    two = [("intro", 2), ("transition", 1), ("headline", 1), ("news", 4),
+           ("transition", 1), ("headline", 1), ("news", 4), *tail]
+    assert _custom_codes(two) == []
+    swapped = [("intro", 2), ("transition", 1), ("news", 4), ("headline", 1), *tail]
+    assert _custom_codes(swapped) == ["SEGMENT_ORDER"]
+
+
+def test_consecutive_news_of_different_articles_are_separate_blocks():
+    lines = _radio_lines([("intro", 4), ("news", 14), ("discussion", 7), ("outro", 5)])
+    for i, line in enumerate(lines):
+        if line["section"] == "news":
+            line["article_id"] = 1 if i < 4 + 7 else 2
+    findings = ScriptValidator(RADIO_TWO_PERSON).validate_structure(lines)
+    assert [f["code"] for f in findings] == []

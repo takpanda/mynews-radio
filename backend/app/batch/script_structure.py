@@ -63,7 +63,13 @@ def _content_segments(lines: list[dict[str, Any]], start: int, end: int) -> tupl
             pending_transitions.append(line)
             continue
         if section in _CONTENT_SECTIONS:
-            if current_section != section:
+            new_article = (
+                section == "news" and current_lines
+                and line.get("article_id") is not None
+                and current_lines[-1].get("article_id") is not None
+                and line.get("article_id") != current_lines[-1].get("article_id")
+            )
+            if current_section != section or new_article:
                 flush()
                 current_section = section
             current_lines.append(line)
