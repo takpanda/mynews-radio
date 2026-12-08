@@ -132,13 +132,14 @@ def _news_article_blocks(
     主記事Aの1ブロックとして扱う。Bの関連言及はB自身のブロックとしても残すため、
     Bが別箇所で再登場した場合は従来通り複数ブロックとして検出される。
     """
-    raw: list[tuple[str, Any, list[int]]] = []
+    # (key, article_id, indices); key None = news rows lacking article_id.
+    raw: list[tuple[str | None, Any, list[int]]] = []
     joinable: list[bool] = []
     prev_index = -2
     for index, line in enumerate(lines):
-        key = _article_id_key(line.get("article_id")) if line.get("section") == "news" else None
-        if key is None:
+        if line.get("section") != "news":
             continue
+        key = _article_id_key(line.get("article_id"))
         contiguous = index == prev_index + 1
         prev_index = index
         if contiguous and raw[-1][0] == key:
@@ -148,25 +149,49 @@ def _news_article_blocks(
         joinable.append(contiguous)
 
     blocks: dict[str, list[dict[str, Any]]] = {}
+
+    def add(key: str, article_id: Any, indices: list[int]) -> None:
+        blocks.setdefault(key, []).append({"article_id": article_id, "line_indices": indices})
+
     if not merge_related_mentions:
         for key, article_id, indices in raw:
-            blocks.setdefault(key, []).append(
-                {"article_id": article_id, "line_indices": indices}
-            )
+            if key is not None:
+                add(key, article_id, indices)
         return blocks
-    # Rows lacking article_id split the run (joinable=False already); merging
-    # only happens for directly adjacent news rows.
-    for group in merge_related_mention_blocks([r[0] for r in raw], joinable):
+
+    # script_validator / script_structure keep a row lacking article_id inside
+    # the neighbouring block (the previous one, else the next one) and never
+    # merge that block. Mirror that by tainting the block it would belong to.
+    mergeable = [r[0] for r in raw]
+    for i, (key, _, _) in enumerate(raw):
+        if key is not None:
+            continue
+        j = i
+        while j > 0 and joinable[j] and raw[j][0] is None:
+            j -= 1
+        if raw[j][0] is not None:
+            mergeable[j] = None
+            continue
+        k = i
+        while k + 1 < len(raw) and joinable[k + 1] and raw[k][0] is None:
+            k += 1
+        if raw[k][0] is not None:
+            mergeable[k] = None
+
+    for group in merge_related_mention_blocks(mergeable, joinable):
         key, article_id, _ = raw[group[0]]
-        blocks.setdefault(key, []).append({
-            "article_id": article_id,
-            "line_indices": [i for g in group for i in raw[g][2]],
-        })
-        for g in group[1:-1]:
+        if key is None:
+            continue
+        add(key, article_id, [i for g in group for i in raw[g][2]])
+        # Related mentions: one evidence entry per article id inside the group.
+        mentions: dict[str, tuple[Any, list[int]]] = {}
+        for g in group[1:]:
             mention_key, mention_id, indices = raw[g]
-            blocks.setdefault(mention_key, []).append(
-                {"article_id": mention_id, "line_indices": indices}
-            )
+            if mention_key is None or mention_key == key:
+                continue
+            mentions.setdefault(mention_key, (mention_id, []))[1].extend(indices)
+        for mention_key, (mention_id, indices) in mentions.items():
+            add(mention_key, mention_id, indices)
     return blocks
 
 

@@ -144,3 +144,27 @@ def test_validate_final_script_ep675_nine_lines_reports_only_over_max():
     assert len(count) == 1 and count[0]["line_indices"] == list(range(4, 13))
     codes = {f["code"] for f in issues}
     assert not codes & {"ARTICLE_REUSED_IN_NEWS_BLOCKS", "DISCUSSION_ARTICLE_POSITION"}
+
+
+def test_primary_article_registered_once_in_merged_group():
+    lines = _script([("news", 4, 1), ("news", 1, 2), ("news", 1, 1), ("news", 1, 3), ("news", 1, 1)],
+                    discussion_id=1)
+    assert _line_count_codes(lines) == []
+    assert article_recurrence_issues(lines, [], merge_related_mentions=True) == []
+
+
+def _recurrence_vs_validator(news):
+    lines = _rows("intro", 4) + news + _rows("discussion", 7, 1) + _rows("outro", 5)
+    merged = article_recurrence_issues(lines, [], merge_related_mentions=True)
+    return lines, merged
+
+
+def test_missing_id_at_tail_or_head_blocks_merge_everywhere():
+    tail = _rows("news", 4, 1) + _rows("news", 2, 2) + _rows("news", 1, 1) + _rows("news", 1, None)
+    lines, found = _recurrence_vs_validator(tail)
+    assert len(found) == 1  # A not merged -> still reported
+    assert _line_count_codes(lines) == ["SEGMENT_LINE_COUNT", "SEGMENT_LINE_COUNT"]
+    head = _rows("news", 1, None) + _rows("news", 4, 1) + _rows("news", 2, 2) + _rows("news", 1, 1)
+    lines, found = _recurrence_vs_validator(head)
+    assert len(found) == 1
+    assert _line_count_codes(lines) == ["SEGMENT_LINE_COUNT", "SEGMENT_LINE_COUNT"]
