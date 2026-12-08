@@ -168,3 +168,13 @@ def test_missing_id_at_tail_or_head_blocks_merge_everywhere():
     lines, found = _recurrence_vs_validator(head)
     assert len(found) == 1
     assert _line_count_codes(lines) == ["SEGMENT_LINE_COUNT", "SEGMENT_LINE_COUNT"]
+
+
+def test_missing_id_between_same_article_fragments_is_one_unmerged_block():
+    news = (_rows("news", 2, 1) + _rows("news", 1, None) + _rows("news", 1, 1)
+            + _rows("news", 2, 2) + _rows("news", 1, 1) + _rows("news", 1, 2))
+    lines, found = _recurrence_vs_validator(news)
+    # validator blocks: [A,-,A] / [B,B,A,B]. B must not be reported; A is a
+    # related mention inside B's block and also its own block, so A is.
+    assert [f["article_ids"] for f in found] == [[1]]
+    assert _line_count_codes(lines) == ["SEGMENT_LINE_COUNT", "SEGMENT_LINE_COUNT"]

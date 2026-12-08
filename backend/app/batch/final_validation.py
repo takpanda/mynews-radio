@@ -160,23 +160,33 @@ def _news_article_blocks(
         return blocks
 
     # script_validator / script_structure keep a row lacking article_id inside
-    # the neighbouring block (the previous one, else the next one) and never
-    # merge that block. Mirror that by tainting the block it would belong to.
-    mergeable = [r[0] for r in raw]
+    # the neighbouring block and never merge that block. Mirror that here:
+    # X, <missing>, X is a single (tainted) block; otherwise the missing rows
+    # taint the previous block, or the next one when there is none.
+    entries: list[list[Any]] = []  # [key, article_id, indices, tainted]
+    joinable_out: list[bool] = []
+    for i, (key, article_id, indices) in enumerate(raw):
+        if (
+            key is not None and len(entries) >= 2 and joinable[i] and joinable_out[-1]
+            and entries[-1][0] is None and entries[-2][0] == key
+        ):
+            entries[-2][2] = entries[-2][2] + entries[-1][2] + indices
+            entries[-2][3] = True
+            entries.pop()
+            joinable_out.pop()
+            continue
+        entries.append([key, article_id, list(indices), False])
+        joinable_out.append(joinable[i])
+    raw = [(e[0], e[1], e[2]) for e in entries]
+    joinable = joinable_out
+    mergeable = [None if e[3] else e[0] for e in entries]
     for i, (key, _, _) in enumerate(raw):
         if key is not None:
             continue
-        j = i
-        while j > 0 and joinable[j] and raw[j][0] is None:
-            j -= 1
-        if raw[j][0] is not None:
-            mergeable[j] = None
-            continue
-        k = i
-        while k + 1 < len(raw) and joinable[k + 1] and raw[k][0] is None:
-            k += 1
-        if raw[k][0] is not None:
-            mergeable[k] = None
+        if i > 0 and joinable[i] and raw[i - 1][0] is not None:
+            mergeable[i - 1] = None
+        elif i + 1 < len(raw) and joinable[i + 1] and raw[i + 1][0] is not None:
+            mergeable[i + 1] = None
 
     for group in merge_related_mention_blocks(mergeable, joinable):
         key, article_id, _ = raw[group[0]]
