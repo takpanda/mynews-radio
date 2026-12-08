@@ -177,4 +177,4 @@ def test_missing_id_between_same_article_fragments_is_one_unmerged_block():
     # validator blocks: [A,-,A] / [B,B,A,B]. B must not be reported; A is a
     # related mention inside B's block and also its own block, so A is.
     assert [f["article_ids"] for f in found] == [[1]]
-    assert _line_count_codes(lines) == ["SEGMENT_LINE_COUNT", "SEGMENT_LINE_COUNT"]
+    assert _line_count_codes(lines) == []  # 4 + 4 lines
