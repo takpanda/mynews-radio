@@ -9,6 +9,62 @@ from app.programs.profiles import ProgramProfile
 _CONTENT_SECTIONS = {"news", "discussion"}
 
 
+def merge_related_mention_blocks(
+    article_ids: list[Any], joinable: list[bool],
+) -> list[list[int]]:
+    """Group consecutive news blocks, folding A→B→A into one block of A.
+
+    ``article_ids[i]`` is the primary article of block ``i`` (``None`` when
+    unknown) and ``joinable[i]`` says whether block ``i`` directly follows
+    block ``i-1`` with no transition or other segment in between. When a
+    block returns to the article of the block two places back (and both
+    blocks after it are joinable, i.e. no transition), the single block B
+    is treated as a related mention inside A. A→B (never returning to A) and
+    A … transition … A stay separate. Returns groups of block positions.
+    """
+    groups: list[list[int]] = []
+    for i, article_id in enumerate(article_ids):
+        if (
+            len(groups) >= 2 and article_id is not None
+            and joinable[i] and len(groups[-1]) == 1 and joinable[groups[-1][0]]
+            and article_ids[groups[-1][0]] is not None
+            and article_ids[groups[-1][0]] != article_id
+            and article_ids[groups[-2][0]] == article_id
+        ):
+            groups[-2].extend(groups.pop() + [i])
+            continue
+        groups.append([i])
+    return groups
+
+
+def _primary_article_id(lines: list[dict[str, Any]]) -> Any:
+    return next((l.get("article_id") for l in lines if l.get("article_id") is not None), None)
+
+
+def _merge_related_mentions(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    news = [s["section"] == "news" for s in segments]
+    ids = [_primary_article_id(s["content"]) if n else None for s, n in zip(segments, news)]
+    joinable = [
+        i > 0 and news[i] and news[i - 1] and not s["prefix"]
+        for i, s in enumerate(segments)
+    ]
+    merged: list[dict[str, Any]] = []
+    for group in merge_related_mention_blocks(ids, joinable):
+        first = segments[group[0]]
+        if len(group) > 1:
+            content = [l for i in group for l in segments[i]["content"]]
+            first = {
+                "section": "news",
+                "prefix": first["prefix"],
+                "content": content,
+                "lines": first["prefix"] + content,
+                "merged": True,
+                "primary_article_id": ids[group[0]],
+            }
+        merged.append(first)
+    return merged
+
+
 def _issue(code: str, message: str) -> dict[str, Any]:
     return {"code": code, "message": message, "line_indices": []}
 
@@ -92,7 +148,7 @@ def _content_segments(lines: list[dict[str, Any]], start: int, end: int) -> tupl
         structural_issues.append(
             _issue("DISCUSSION_LAYOUT", "コンテンツに紐付かないtransitionがあります")
         )
-    return segments, structural_issues
+    return _merge_related_mentions(segments), structural_issues
 
 
 def check_discussion_layout(
@@ -244,6 +300,9 @@ def normalize_discussion_layout(
     invalid_news = []
     for segment in news_segments:
         article_ids = {line.get("article_id") for line in segment["content"]}
+        if segment.get("merged"):
+            # A→B→A: B is a related mention; the primary article identifies it.
+            continue
         if len(article_ids) != 1 or None in article_ids:
             invalid_news.append(segment)
     if invalid_news:
@@ -253,7 +312,11 @@ def normalize_discussion_layout(
 
     target_segments = [
         segment for segment in news_segments
-        if {line.get("article_id") for line in segment["content"]} == {discussion_id}
+        if (
+            segment.get("primary_article_id") == discussion_id
+            if segment.get("merged")
+            else {line.get("article_id") for line in segment["content"]} == {discussion_id}
+        )
     ]
     if len(target_segments) != 1:
         return repaired, [], [

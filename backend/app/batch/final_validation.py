@@ -26,7 +26,12 @@ from app.batch.review_script import (
     check_question_response_contract,
     check_transition_integrity,
 )
-from app.batch.script_structure import check_discussion_layout, check_profile_structure, normalize_discussion_layout
+from app.batch.script_structure import (
+    check_discussion_layout,
+    check_profile_structure,
+    merge_related_mention_blocks,
+    normalize_discussion_layout,
+)
 from app.batch.script_contracts import COMMENTARY_IGNORED_LINT_CODES, FAREWELL_RE
 from app.programs.profiles import ProgramProfile, get_profile_by_id
 from app.programs.prompt_builder import PromptBuilder
@@ -119,39 +124,32 @@ def _article_id_key(value: Any) -> str | None:
 
 
 def _news_article_blocks(lines: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    """台本上の連続するnews行を記事ブロックとして集計する。"""
-    blocks: dict[str, list[dict[str, Any]]] = {}
-    current_key: str | None = None
-    current_article_id: Any = None
-    current_indices: list[int] = []
+    """台本上の連続するnews行を記事ブロックとして集計する。
 
-    def flush() -> None:
-        nonlocal current_key, current_article_id, current_indices
-        if current_key is not None and current_indices:
-            blocks.setdefault(current_key, []).append(
-                {
-                    "article_id": current_article_id,
-                    "line_indices": list(current_indices),
-                }
-            )
-        current_key = None
-        current_article_id = None
-        current_indices = []
-
+    transition無しの A→B→A は、主記事Aの1ブロック（Bは関連言及）として扱う。
+    """
+    raw: list[tuple[str, Any, list[int]]] = []
+    joinable: list[bool] = []
+    prev_index = -2
     for index, line in enumerate(lines):
-        if line.get("section") != "news":
-            flush()
-            continue
-        key = _article_id_key(line.get("article_id"))
+        key = _article_id_key(line.get("article_id")) if line.get("section") == "news" else None
         if key is None:
-            flush()
             continue
-        if current_key != key:
-            flush()
-            current_key = key
-            current_article_id = line.get("article_id")
-        current_indices.append(index)
-    flush()
+        contiguous = index == prev_index + 1
+        prev_index = index
+        if contiguous and raw[-1][0] == key:
+            raw[-1][2].append(index)
+            continue
+        raw.append((key, line.get("article_id"), [index]))
+        joinable.append(contiguous)
+
+    blocks: dict[str, list[dict[str, Any]]] = {}
+    for group in merge_related_mention_blocks([r[0] for r in raw], joinable):
+        key, article_id, _ = raw[group[0]]
+        blocks.setdefault(key, []).append({
+            "article_id": article_id,
+            "line_indices": [i for g in group for i in raw[g][2]],
+        })
     return blocks
 
 
