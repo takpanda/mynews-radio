@@ -956,7 +956,10 @@ def review_script(
     try:
         from app.batch.final_validation import article_recurrence_issues
 
-        article_recurrence = article_recurrence_issues(transition_check_lines, review_evidence)
+        article_recurrence = article_recurrence_issues(
+            transition_check_lines, review_evidence,
+            merge_related_mentions=not commentary and (profile is None or profile.kind == "radio"),
+        )
     except Exception:
         logger.warning("review_script: article recurrence check failed", exc_info=True)
 

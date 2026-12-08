@@ -38,7 +38,9 @@ def merge_related_mention_blocks(
 
 
 def _primary_article_id(lines: list[dict[str, Any]]) -> Any:
-    return next((l.get("article_id") for l in lines if l.get("article_id") is not None), None)
+    """First article_id of a block, or None if any row lacks one (not mergeable)."""
+    ids = [line.get("article_id") for line in lines]
+    return None if not ids or None in ids else ids[0]
 
 
 def _merge_related_mentions(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -52,7 +54,7 @@ def _merge_related_mentions(segments: list[dict[str, Any]]) -> list[dict[str, An
     for group in merge_related_mention_blocks(ids, joinable):
         first = segments[group[0]]
         if len(group) > 1:
-            content = [l for i in group for l in segments[i]["content"]]
+            content = [line for i in group for line in segments[i]["content"]]
             first = {
                 "section": "news",
                 "prefix": first["prefix"],

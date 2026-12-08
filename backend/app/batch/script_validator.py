@@ -213,11 +213,9 @@ class ScriptValidator:
     ) -> list[tuple[str, str, list[int]]]:
         """Fold A→B→A news blocks (no transition between) into one block of A."""
         def primary(indices: list[int]) -> Any:
-            return next(
-                (lines[i].get("article_id") for i in indices
-                 if lines[i].get("article_id") is not None),
-                None,
-            )
+            # A block with any row lacking article_id is never merged.
+            ids = [lines[i].get("article_id") for i in indices]
+            return None if None in ids else ids[0]
 
         ids = [
             primary(idx) if kind == "news" and seg in repeatable_ids else None

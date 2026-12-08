@@ -123,10 +123,14 @@ def _article_id_key(value: Any) -> str | None:
     return str(value)
 
 
-def _news_article_blocks(lines: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+def _news_article_blocks(
+    lines: list[dict[str, Any]], *, merge_related_mentions: bool = False,
+) -> dict[str, list[dict[str, Any]]]:
     """台本上の連続するnews行を記事ブロックとして集計する。
 
-    transition無しの A→B→A は、主記事Aの1ブロック（Bは関連言及）として扱う。
+    ``merge_related_mentions`` （ラジオのみ）では、transition無しの A→B→A を
+    主記事Aの1ブロックとして扱う。Bの関連言及はB自身のブロックとしても残すため、
+    Bが別箇所で再登場した場合は従来通り複数ブロックとして検出される。
     """
     raw: list[tuple[str, Any, list[int]]] = []
     joinable: list[bool] = []
@@ -144,12 +148,25 @@ def _news_article_blocks(lines: list[dict[str, Any]]) -> dict[str, list[dict[str
         joinable.append(contiguous)
 
     blocks: dict[str, list[dict[str, Any]]] = {}
+    if not merge_related_mentions:
+        for key, article_id, indices in raw:
+            blocks.setdefault(key, []).append(
+                {"article_id": article_id, "line_indices": indices}
+            )
+        return blocks
+    # Rows lacking article_id split the run (joinable=False already); merging
+    # only happens for directly adjacent news rows.
     for group in merge_related_mention_blocks([r[0] for r in raw], joinable):
         key, article_id, _ = raw[group[0]]
         blocks.setdefault(key, []).append({
             "article_id": article_id,
             "line_indices": [i for g in group for i in raw[g][2]],
         })
+        for g in group[1:-1]:
+            mention_key, mention_id, indices = raw[g]
+            blocks.setdefault(mention_key, []).append(
+                {"article_id": mention_id, "line_indices": indices}
+            )
     return blocks
 
 
@@ -164,6 +181,7 @@ def _title_anchors(title: str) -> set[str]:
 
 def article_recurrence_issues(
     lines: list[dict[str, Any]], summaries: list[dict[str, Any]],
+    *, merge_related_mentions: bool = False,
 ) -> list[dict[str, Any]]:
     """記事の再登場を検出し、削除せずレビュー用の根拠として返す。
 
@@ -171,7 +189,7 @@ def article_recurrence_issues(
     detector for its diagnostic snapshot. ``final_validation.json`` remains
     the canonical result for the post-repair, synthesis-bound script.
     """
-    blocks_by_key = _news_article_blocks(lines)
+    blocks_by_key = _news_article_blocks(lines, merge_related_mentions=merge_related_mentions)
     if not blocks_by_key:
         return []
 
@@ -529,7 +547,11 @@ def validate_final_script(
             )
         )
     critical.extend(_transition_reaction_issues(repaired_lines, summaries or []))
-    recurrence_issues = article_recurrence_issues(repaired_lines, summaries or [])
+    recurrence_issues = article_recurrence_issues(
+        repaired_lines, summaries or [],
+        # A→B→A の統合はラジオ番組のみ（commentary は従来判定）。
+        merge_related_mentions=not commentary and (profile is None or profile.kind == "radio"),
+    )
     # 再登場は根拠不足のまま記事を削除・書き換えしてはならないため、
     # synthesisを止めないレビュー警告として記録する。
     warnings.extend(recurrence_issues)

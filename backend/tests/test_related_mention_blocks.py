@@ -40,7 +40,7 @@ def test_ep675_pattern_passes_all_checks():
     body = [("news", 5, 1), ("news", 2, 2), ("news", 1, 1)]
     lines = _script(body, discussion_id=1)
     assert _line_count_codes(lines) == []
-    assert article_recurrence_issues(lines, []) == []
+    assert article_recurrence_issues(lines, [], merge_related_mentions=True) == []
     repaired, _, issues = normalize_discussion_layout(lines, expected_discussion_article_id=1)
     assert issues == []
     assert repaired == lines
@@ -54,7 +54,7 @@ def test_merged_block_over_max_still_fails_line_count():
 def test_a_then_b_without_transition_stays_two_blocks():
     lines = _script([("news", 6, 1), ("news", 6, 2)], discussion_id=2)
     assert _line_count_codes(lines) == []
-    assert article_recurrence_issues(lines, []) == []
+    assert article_recurrence_issues(lines, [], merge_related_mentions=True) == []
     short = _script([("news", 6, 1), ("news", 2, 2)], discussion_id=2)
     assert _line_count_codes(short) == ["SEGMENT_LINE_COUNT"]
 
@@ -63,7 +63,7 @@ def test_reappearance_across_transition_is_still_reported():
     body = [("news", 6, 1), ("transition", 2, None), ("news", 6, 2),
             ("transition", 2, None), ("news", 6, 1)]
     lines = _script(body, discussion_id=1)
-    codes = [f["code"] for f in article_recurrence_issues(lines, [])]
+    codes = [f["code"] for f in article_recurrence_issues(lines, [], merge_related_mentions=True)]
     assert codes == ["ARTICLE_REUSED_IN_NEWS_BLOCKS"]
 
 
@@ -84,3 +84,63 @@ def test_discussion_target_merged_block_moves_as_one_unit():
     assert [r["code"] for r in repairs] == ["DISCUSSION_REORDERED"]
     news_ids = [l["article_id"] for l in repaired if l["section"] == "news"]
     assert news_ids == [3] * 6 + [4] * 6 + [1] * 6 + [2] * 2 + [1]
+
+
+def test_related_article_reappearing_across_transition_is_still_reported():
+    body = [("news", 5, 1), ("news", 2, 2), ("news", 1, 1),
+            ("transition", 2, None), ("news", 5, 2)]
+    lines = _script(body, discussion_id=1)
+    findings = article_recurrence_issues(lines, [], merge_related_mentions=True)
+    assert [f["article_ids"] for f in findings] == [[2]]
+    assert len(findings[0]["line_indices"]) == 2 + 5
+
+
+def test_missing_article_id_keeps_blocks_unmerged_everywhere():
+    news = _rows("news", 4, 1) + _rows("news", 1, None) + _rows("news", 2, 2) + _rows("news", 1, 1)
+    lines = _rows("intro", 4) + news + _rows("discussion", 7, 1) + _rows("outro", 5)
+    # same boundary rule in the validator and the recurrence check: no merge
+    assert _line_count_codes(lines) == ["SEGMENT_LINE_COUNT", "SEGMENT_LINE_COUNT"]
+    assert len(article_recurrence_issues(lines, [], merge_related_mentions=True)) == 1
+    _, _, issues = normalize_discussion_layout(lines, expected_discussion_article_id=1)
+    assert [i["code"] for i in issues]  # still not safely reorderable
+
+
+def test_commentary_does_not_merge_recurrence():
+    lines = _script([("news", 5, 1), ("news", 2, 2), ("news", 1, 1)], discussion_id=1)
+    assert len(article_recurrence_issues(lines, [])) == 1
+    assert len(article_recurrence_issues(lines, [], merge_related_mentions=True)) == 0
+
+
+def _final(lines, **kwargs):
+    from unittest.mock import patch
+
+    from app.batch import final_validation
+
+    with patch.object(final_validation, "lint_script", return_value=[]):
+        return final_validation.validate_final_script(
+            lines, expected_discussion_article_id=1, program_profile=RADIO_TWO_PERSON, **kwargs,
+        )
+
+
+def _outro(lines):
+    lines[-4]["text"] = "今日は記事1を振り返りました。"
+    lines[-3]["text"] = "みなさんはどう感じましたか？"
+    lines[-2]["text"] = "それではまた明日、お会いしましょう。"
+    return lines
+
+
+def test_validate_final_script_within_max_has_no_target_findings():
+    lines = _outro(_script([("news", 5, 1), ("news", 2, 2), ("news", 1, 1)], discussion_id=1))
+    result = _final(lines)
+    codes = {f["code"] for f in result["critical_issues"] + result["warnings"]}
+    assert not codes & {"SEGMENT_LINE_COUNT", "ARTICLE_REUSED_IN_NEWS_BLOCKS", "DISCUSSION_ARTICLE_POSITION"}
+
+
+def test_validate_final_script_ep675_nine_lines_reports_only_over_max():
+    lines = _outro(_script([("news", 6, 1), ("news", 2, 2), ("news", 1, 1)], discussion_id=1))
+    result = _final(lines)
+    issues = result["critical_issues"] + result["warnings"]
+    count = [f for f in issues if f["code"] == "SEGMENT_LINE_COUNT"]
+    assert len(count) == 1 and count[0]["line_indices"] == list(range(4, 13))
+    codes = {f["code"] for f in issues}
+    assert not codes & {"ARTICLE_REUSED_IN_NEWS_BLOCKS", "DISCUSSION_ARTICLE_POSITION"}
