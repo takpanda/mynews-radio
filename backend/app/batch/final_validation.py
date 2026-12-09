@@ -26,7 +26,12 @@ from app.batch.review_script import (
     check_question_response_contract,
     check_transition_integrity,
 )
-from app.batch.script_structure import check_discussion_layout, check_profile_structure, normalize_discussion_layout
+from app.batch.script_structure import (
+    check_discussion_layout,
+    check_profile_structure,
+    merge_related_mention_blocks,
+    normalize_discussion_layout,
+)
 from app.batch.script_contracts import COMMENTARY_IGNORED_LINT_CODES, FAREWELL_RE
 from app.programs.profiles import ProgramProfile, get_profile_by_id
 from app.programs.prompt_builder import PromptBuilder
@@ -118,40 +123,85 @@ def _article_id_key(value: Any) -> str | None:
     return str(value)
 
 
-def _news_article_blocks(lines: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    """台本上の連続するnews行を記事ブロックとして集計する。"""
-    blocks: dict[str, list[dict[str, Any]]] = {}
-    current_key: str | None = None
-    current_article_id: Any = None
-    current_indices: list[int] = []
+def _news_article_blocks(
+    lines: list[dict[str, Any]], *, merge_related_mentions: bool = False,
+) -> dict[str, list[dict[str, Any]]]:
+    """台本上の連続するnews行を記事ブロックとして集計する。
 
-    def flush() -> None:
-        nonlocal current_key, current_article_id, current_indices
-        if current_key is not None and current_indices:
-            blocks.setdefault(current_key, []).append(
-                {
-                    "article_id": current_article_id,
-                    "line_indices": list(current_indices),
-                }
-            )
-        current_key = None
-        current_article_id = None
-        current_indices = []
-
+    ``merge_related_mentions`` （ラジオのみ）では、transition無しの A→B→A を
+    主記事Aの1ブロックとして扱う。Bの関連言及はB自身のブロックとしても残すため、
+    Bが別箇所で再登場した場合は従来通り複数ブロックとして検出される。
+    """
+    # (key, article_id, indices); key None = news rows lacking article_id.
+    raw: list[tuple[str | None, Any, list[int]]] = []
+    joinable: list[bool] = []
+    prev_index = -2
     for index, line in enumerate(lines):
         if line.get("section") != "news":
-            flush()
             continue
         key = _article_id_key(line.get("article_id"))
-        if key is None:
-            flush()
+        contiguous = index == prev_index + 1
+        prev_index = index
+        if contiguous and raw[-1][0] == key:
+            raw[-1][2].append(index)
             continue
-        if current_key != key:
-            flush()
-            current_key = key
-            current_article_id = line.get("article_id")
-        current_indices.append(index)
-    flush()
+        raw.append((key, line.get("article_id"), [index]))
+        joinable.append(contiguous)
+
+    blocks: dict[str, list[dict[str, Any]]] = {}
+
+    def add(key: str, article_id: Any, indices: list[int]) -> None:
+        blocks.setdefault(key, []).append({"article_id": article_id, "line_indices": indices})
+
+    if not merge_related_mentions:
+        for key, article_id, indices in raw:
+            if key is not None:
+                add(key, article_id, indices)
+        return blocks
+
+    # script_validator / script_structure keep a row lacking article_id inside
+    # the neighbouring block and never merge that block. Mirror that here:
+    # X, <missing>, X is a single (tainted) block; otherwise the missing rows
+    # taint the previous block, or the next one when there is none.
+    entries: list[list[Any]] = []  # [key, article_id, indices, tainted]
+    joinable_out: list[bool] = []
+    for i, (key, article_id, indices) in enumerate(raw):
+        if (
+            key is not None and len(entries) >= 2 and joinable[i] and joinable_out[-1]
+            and entries[-1][0] is None and entries[-2][0] == key
+        ):
+            entries[-2][2] = entries[-2][2] + entries[-1][2] + indices
+            entries[-2][3] = True
+            entries.pop()
+            joinable_out.pop()
+            continue
+        entries.append([key, article_id, list(indices), False])
+        joinable_out.append(joinable[i])
+    raw = [(e[0], e[1], e[2]) for e in entries]
+    joinable = joinable_out
+    mergeable = [None if e[3] else e[0] for e in entries]
+    for i, (key, _, _) in enumerate(raw):
+        if key is not None:
+            continue
+        if i > 0 and joinable[i] and raw[i - 1][0] is not None:
+            mergeable[i - 1] = None
+        elif i + 1 < len(raw) and joinable[i + 1] and raw[i + 1][0] is not None:
+            mergeable[i + 1] = None
+
+    for group in merge_related_mention_blocks(mergeable, joinable):
+        key, article_id, _ = raw[group[0]]
+        if key is None:
+            continue
+        add(key, article_id, [i for g in group for i in raw[g][2]])
+        # Related mentions: one evidence entry per article id inside the group.
+        mentions: dict[str, tuple[Any, list[int]]] = {}
+        for g in group[1:]:
+            mention_key, mention_id, indices = raw[g]
+            if mention_key is None or mention_key == key:
+                continue
+            mentions.setdefault(mention_key, (mention_id, []))[1].extend(indices)
+        for mention_key, (mention_id, indices) in mentions.items():
+            add(mention_key, mention_id, indices)
     return blocks
 
 
@@ -166,6 +216,7 @@ def _title_anchors(title: str) -> set[str]:
 
 def article_recurrence_issues(
     lines: list[dict[str, Any]], summaries: list[dict[str, Any]],
+    *, merge_related_mentions: bool = False,
 ) -> list[dict[str, Any]]:
     """記事の再登場を検出し、削除せずレビュー用の根拠として返す。
 
@@ -173,7 +224,7 @@ def article_recurrence_issues(
     detector for its diagnostic snapshot. ``final_validation.json`` remains
     the canonical result for the post-repair, synthesis-bound script.
     """
-    blocks_by_key = _news_article_blocks(lines)
+    blocks_by_key = _news_article_blocks(lines, merge_related_mentions=merge_related_mentions)
     if not blocks_by_key:
         return []
 
@@ -531,7 +582,11 @@ def validate_final_script(
             )
         )
     critical.extend(_transition_reaction_issues(repaired_lines, summaries or []))
-    recurrence_issues = article_recurrence_issues(repaired_lines, summaries or [])
+    recurrence_issues = article_recurrence_issues(
+        repaired_lines, summaries or [],
+        # A→B→A の統合はラジオ番組のみ（commentary は従来判定）。
+        merge_related_mentions=not commentary and (profile is None or profile.kind == "radio"),
+    )
     # 再登場は根拠不足のまま記事を削除・書き換えしてはならないため、
     # synthesisを止めないレビュー警告として記録する。
     warnings.extend(recurrence_issues)

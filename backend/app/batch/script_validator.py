@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app.batch.script_structure import merge_related_mention_blocks
 from app.programs.profiles import ProgramProfile, validate_program_profile
 
 
@@ -147,6 +148,8 @@ class ScriptValidator:
         if current_kind is not None:
             blocks.append((current_segment_id or "", current_kind, current_indices))
 
+        blocks = self._merge_related_mentions(lines, blocks, repeatable_ids)
+
         def order_broken() -> bool:
             for i in range(1, len(primary_orders)):
                 prev, cur = primary_orders[i - 1], primary_orders[i]
@@ -203,6 +206,31 @@ class ScriptValidator:
         if len(self.profile.cast) == 1:
             issues.extend(self._solo_style_issues(lines))
         return issues
+
+    @staticmethod
+    def _merge_related_mentions(
+        lines: list[Any], blocks: list[tuple[str, str, list[int]]], repeatable_ids: set[str],
+    ) -> list[tuple[str, str, list[int]]]:
+        """Fold A→B→A news blocks (no transition between) into one block of A."""
+        def primary(indices: list[int]) -> Any:
+            # A block with any row lacking article_id is never merged.
+            ids = [lines[i].get("article_id") for i in indices]
+            return None if None in ids else ids[0]
+
+        ids = [
+            primary(idx) if kind == "news" and seg in repeatable_ids else None
+            for seg, kind, idx in blocks
+        ]
+        joinable = [
+            i > 0 and ids[i] is not None and ids[i - 1] is not None
+            and blocks[i][0] == blocks[i - 1][0]
+            for i in range(len(blocks))
+        ]
+        merged: list[tuple[str, str, list[int]]] = []
+        for group in merge_related_mention_blocks(ids, joinable):
+            seg, kind, _ = blocks[group[0]]
+            merged.append((seg, kind, [i for g in group for i in blocks[g][2]]))
+        return merged
 
     def legacy_lint_issues(
         self, lines: list[Any], **legacy_options: Any,
