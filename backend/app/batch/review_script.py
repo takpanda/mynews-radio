@@ -226,6 +226,23 @@ def _is_question(text: str) -> bool:
     return bool(_QUESTION_SUFFIX_RE.search(text.strip()))
 
 
+_SENTENCE_SPLIT_RE = _re.compile(r"(?<=[。！？!?])")
+
+
+def _contains_question(text: str) -> bool:
+    """text 内のいずれかの文が疑問文なら True を返す。
+
+    outro の「〜ましたか。ご意見をお待ちしています。」のように問いと補足文が
+    1行に混在すると、行末一致の `_is_question` では問いを拾えない。
+    `_is_question` 自体は対話バランス検査でも使うため変更せず、文単位で判定する。
+    """
+    return any(
+        _is_question(sentence)
+        for sentence in _SENTENCE_SPLIT_RE.split(text)
+        if sentence.strip()
+    )
+
+
 def _news_blocks(lines: list) -> list:
     """section が連続する "news" 行を記事単位のブロックへまとめて返す。
 
@@ -345,7 +362,7 @@ def _has_dialogue_outro_contract(lines: list) -> bool:
     ]
     if not outro:
         return False
-    return any(_is_question(text) for text in outro) and bool(FAREWELL_RE.search(outro[-1]))
+    return any(_contains_question(text) for text in outro) and bool(FAREWELL_RE.search(outro[-1]))
 
 
 def _build_contract_preservation_context(

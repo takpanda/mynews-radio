@@ -22,6 +22,7 @@ from app.batch.generate_script import (
     lint_script,
 )
 from app.batch.review_script import (
+    _contains_question as _generate_contains_question,
     _is_question as _generate_is_question,
     check_question_response_contract,
     check_transition_integrity,
@@ -322,7 +323,7 @@ def _outro_issues(
         return issues
 
     question_positions = [
-        index for index, text in enumerate(texts) if text and _generate_is_question(text)
+        index for index, text in enumerate(texts) if text and _generate_contains_question(text)
     ]
     if not question_positions:
         issues.append(_issue("OUTRO_QUESTION_MISSING", "outroに振り返り・問いがありません"))
