@@ -227,17 +227,24 @@ def _is_question(text: str) -> bool:
 
 
 _SENTENCE_SPLIT_RE = _re.compile(r"(?<=[。！？!?])")
+# 行途中の文は「不確か。」のように語の一部の「か」を拾わないよう、疑問を示す終止表現に限定する
+_EXPLICIT_QUESTION_RE = _re.compile(
+    r"(?:[?？]|(?:ます|ました|ません|ませんでした|です|でした|でしょう|だろう|ない|た|る)か)[。!！]?\s*$"
+)
 
 
 def _contains_question(text: str) -> bool:
-    """text 内のいずれかの文が疑問文なら True を返す。
+    """text 内に疑問文があれば True を返す。
 
     outro の「〜ましたか。ご意見をお待ちしています。」のように問いと補足文が
     1行に混在すると、行末一致の `_is_question` では問いを拾えない。
-    `_is_question` 自体は対話バランス検査でも使うため変更せず、文単位で判定する。
+    `_is_question` 自体は対話バランス検査でも使うため変更せず、行全体は従来どおり
+    `_is_question` で判定し、加えて各文を疑問を示す終止表現に限って判定する。
     """
+    if _is_question(text):
+        return True
     return any(
-        _is_question(sentence)
+        _EXPLICIT_QUESTION_RE.search(sentence.strip())
         for sentence in _SENTENCE_SPLIT_RE.split(text)
         if sentence.strip()
     )
