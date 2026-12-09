@@ -23,6 +23,7 @@ MIXED = "皆さんは今日の話題をどう受け止めましたか。ご意�
         ("今日もありがとうございました。また明日。", False),
         ("先行きは不確か。引き続きお伝えします。", False),
         ("どう思いますか。先行きは不確か。", True),
+        ("今日のお相手は、はるか。ご意見をお待ちしています。", False),
         ("", False),
     ],
 )
@@ -72,5 +73,11 @@ def test_outro_question_missing_still_raised_without_question():
 
 def test_declarative_ending_in_ka_is_not_question_in_outro():
     texts = ["先行きは不確か。引き続きお伝えします。", "それではまた明日、お会いしましょう。"]
+    assert "OUTRO_QUESTION_MISSING" in _codes(texts)
+    assert _has_dialogue_outro_contract([_line(t) for t in texts]) is False
+
+
+def test_name_ending_in_ka_is_not_question_in_outro():
+    texts = ["今日のお相手は、はるか。ご意見をお待ちしています。", "それではまた明日、お会いしましょう。"]
     assert "OUTRO_QUESTION_MISSING" in _codes(texts)
     assert _has_dialogue_outro_contract([_line(t) for t in texts]) is False
