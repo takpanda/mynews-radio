@@ -208,34 +208,83 @@ def test_short_non_news_segment_stays_error():
     assert [f["severity"] for f in findings] == ["error"]
 
 
-def _final_validation_findings(news_count):
-    """final_validation の LINT 経路 + 構造経路の行数判定だけを取り出す。"""
-    from unittest.mock import patch
+_EP677_NEWS1 = [
+    "新しい認証機能が発表されました。登録端末で本人確認を行う仕組みです。",
+    "どんな人が対象になるのですか。",
+    "対象は個人利用者で、まず一部地域から始まります。",
+    "導入の時期はいつ頃でしょう。",
+    "来年春ごろの提供開始が予定されているそうです。",
+    "段階的に広がっていく見通しなのですね。",
+]
+_EP677_NEWS2 = [
+    "こちらは、写真コンテストの応募状況です。",
+    "応募作品が三百点を超えたそうですよ。",
+    "入賞作品は来月、駅前で展示されます。",
+]
 
+
+def _ep677_like_script(last_news_count):
+    """短い news ブロック以外は実 lint を通る、ep677 と同じ構成の台本。"""
+    def rows(section, texts, article_id=None):
+        return [
+            {"speaker": "male" if i % 2 == 0 else "female", "section": section,
+             "segment": section, "article_id": article_id, "text": text}
+            for i, text in enumerate(texts)
+        ]
+
+    return (
+        rows("intro", [
+            "「ニュースのとなり」の時間です。今日も気になるニュースをお届けします。",
+            "今日は認証機能と写真コンテストの話題です。",
+            "どちらも暮らしに近いニュースですね。",
+            "それでは早速いきましょう。",
+        ])
+        + rows("news", _EP677_NEWS1, 1)
+        + rows("transition", ["続いては、地域で開かれた写真コンテストについてです。"], 2)
+        + rows("news", _EP677_NEWS2[:last_news_count], 2)
+        + rows("transition", ["ここで写真コンテストの話題を少し掘り下げてみましょう。"], 2)
+        + rows("discussion", [
+            "応募が増えた背景には、スマホで撮影できる手軽さがありそうです。",
+            "確かに、高齢の方も気軽に参加できますね。",
+            "展示を見に行く人も増えるかもしれません。",
+            "地域のにぎわいにつながると嬉しいです。",
+            "生活の中の小さな発見が作品になるのですね。",
+            "今後の続報に注目したいところです。",
+        ], 2)
+        + rows("outro", [
+            "今日は認証機能と写真コンテストを振り返りました。",
+            "みなさんは新しい認証機能をどう感じましたか？",
+            "ご意見をお寄せください。",
+            "明日もお楽しみに。",
+            "それではまた明日、お会いしましょう。",
+        ])
+    )
+
+
+def _validate_ep677_like(last_news_count):
     from app.batch import final_validation
 
-    lines = _script([("news", 6, 1), ("news", news_count, 2)], discussion_id=2)
-    validator = ScriptValidator(RADIO_TWO_PERSON)
-    lint = [m for m in validator.lint_messages(lines) if "ブロックが" in m]
-    with patch.object(final_validation, "lint_script", return_value=lint):
-        result = final_validation.validate_final_script(
-            lines, expected_discussion_article_id=2, program_profile=RADIO_TWO_PERSON,
-        )
-
-    def pick(items):
-        return [f for f in items
-                if f["code"] == "SEGMENT_LINE_COUNT" or "ブロックが" in f["message"]]
-
-    return pick(result["critical_issues"]), pick(result["warnings"])
+    return final_validation.validate_final_script(
+        _ep677_like_script(last_news_count),
+        expected_discussion_article_id=2,
+        program_profile=RADIO_TWO_PERSON,
+    )
 
 
-def test_ep677_short_news_block_is_warning_in_final_validation():
-    # ep677: 最後の news ブロックが2行。LINT/SEGMENT_LINE_COUNT どちらも critical に出ない
-    critical, warnings = _final_validation_findings(2)
-    assert critical == []
-    assert warnings  # 記録として残る
+@pytest.mark.parametrize("count", [2, 3])
+def test_ep677_like_short_news_block_synthesizes_with_warning(count):
+    # 実際の lint を通し、他に critical が残らないことまで確認する
+    result = _validate_ep677_like(count)
+    assert result["critical_issues"] == []
+    assert result["status"] == "warning"
+    assert result["can_synthesize"] is True
+    short = [w for w in result["warnings"] if w["code"] == "SEGMENT_LINE_COUNT"]
+    assert len(short) == 1
+    # 構造側の行番号（短いブロックの位置）が保存される
+    assert short[0]["line_indices"] == list(range(11, 11 + count))
 
 
-def test_one_line_news_block_is_critical_in_final_validation():
-    critical, _ = _final_validation_findings(1)
-    assert {f["code"] for f in critical} == {"LINT", "SEGMENT_LINE_COUNT"}
+def test_ep677_like_one_line_news_block_is_critical():
+    result = _validate_ep677_like(1)
+    assert result["can_synthesize"] is False
+    assert {f["code"] for f in result["critical_issues"]} == {"LINT", "SEGMENT_LINE_COUNT"}
