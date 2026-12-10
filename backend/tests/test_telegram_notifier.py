@@ -13,7 +13,7 @@ def test_success_message_contains_required_fields(monkeypatch):
     from app.services import telegram_notifier
 
     response = Mock()
-    with patch.object(telegram_notifier.httpx, "post", return_value=response) as post:
+    with patch.object(telegram_notifier, "_http_post", return_value=response) as post:
         assert telegram_notifier.notify_success(title="テックニュース 2099-01-01 #2", episode_id=42, seq=2)
     response.raise_for_status.assert_called_once_with()
     body = post.call_args.kwargs["json"]
@@ -30,7 +30,7 @@ def test_failure_message_redacts_secrets_and_truncates(monkeypatch):
     from app.services import telegram_notifier
 
     response = Mock()
-    with patch.object(telegram_notifier.httpx, "post", return_value=response) as post:
+    with patch.object(telegram_notifier, "_http_post", return_value=response) as post:
         assert telegram_notifier.notify_failure(
             episode_id=7,
             phase="synthesize",
@@ -48,7 +48,7 @@ def test_notification_failure_is_best_effort(monkeypatch):
     get_settings.cache_clear()
     from app.services import telegram_notifier
 
-    with patch.object(telegram_notifier.httpx, "post", side_effect=RuntimeError("secret")):
+    with patch.object(telegram_notifier, "_http_post", side_effect=RuntimeError("secret")):
         assert telegram_notifier.notify_failure(episode_id=1, phase="build", error="safe") is False
 
 
@@ -309,13 +309,13 @@ def _resp(status, body=None):
     ],
 )
 def test_retry_then_success(notifier, first):
-    with patch.object(notifier.httpx, "post", side_effect=[first, _resp(200)]) as post:
+    with patch.object(notifier, "_http_post", side_effect=[first, _resp(200)]) as post:
         assert notifier.notify_review_needed(episode_id=1) is True
     assert post.call_count == 2
 
 
 def test_all_attempts_transient_failure_returns_false(notifier, caplog):
-    with patch.object(notifier.httpx, "post", side_effect=[_resp(500)] * 10) as post:
+    with patch.object(notifier, "_http_post", side_effect=[_resp(500)] * 10) as post:
         with caplog.at_level("WARNING"):
             assert notifier.notify_review_needed(episode_id=1) is False
     assert post.call_count == notifier.MAX_ATTEMPTS
@@ -329,14 +329,14 @@ def test_all_attempts_transient_failure_returns_false(notifier, caplog):
 def test_exponential_backoff_waits(notifier, monkeypatch):
     sleeps = []
     monkeypatch.setattr(notifier.time, "sleep", sleeps.append)
-    with patch.object(notifier.httpx, "post", side_effect=httpx.ConnectError("x")):
+    with patch.object(notifier, "_http_post", side_effect=httpx.ConnectError("x")):
         assert notifier.notify_success(title="t", episode_id=1, seq=1) is False
     assert sleeps == [notifier.BACKOFF_SECONDS, notifier.BACKOFF_SECONDS * 2]
 
 
 @pytest.mark.parametrize("status", [400, 401, 403, 404])
 def test_client_errors_are_not_retried(notifier, status, caplog):
-    with patch.object(notifier.httpx, "post", return_value=_resp(status)) as post:
+    with patch.object(notifier, "_http_post", return_value=_resp(status)) as post:
         with caplog.at_level("WARNING"):
             assert notifier.notify_failure(episode_id=1, phase="p", error="e") is False
     assert post.call_count == 1
@@ -351,7 +351,7 @@ def test_429_retry_after_is_used_and_capped(notifier, monkeypatch):
         _resp(429, {"ok": False, "parameters": {"retry_after": 999}}),
         _resp(200),
     ]
-    with patch.object(notifier.httpx, "post", side_effect=responses):
+    with patch.object(notifier, "_http_post", side_effect=responses):
         assert notifier.notify_review_needed(episode_id=1) is True
     assert sleeps == [2.0, notifier.RETRY_AFTER_MAX_SECONDS]
 
@@ -360,54 +360,102 @@ def test_total_deadline_is_bounded(notifier):
     assert notifier.TOTAL_DEADLINE_SECONDS <= 40
 
 
-def test_slow_transport_returns_at_deadline(notifier, monkeypatch):
+def test_slow_transport_returns_at_deadline_without_overlap(notifier, monkeypatch):
+    import socket
     import threading
     import time as real_time
 
-    monkeypatch.setattr(notifier, "TOTAL_DEADLINE_SECONDS", 0.5)
+    active = {"now": 0, "max": 0, "total": 0}
+    lock = threading.Lock()
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    srv.settimeout(0.2)
+    stop = threading.Event()
+
+    def handle(conn):
+        with lock:
+            active["now"] += 1
+            active["total"] += 1
+            active["max"] = max(active["max"], active["now"])
+        try:
+            while conn.recv(4096):  # 応答を返さず、クライアント切断まで保持
+                pass
+        except OSError:
+            pass
+        finally:
+            conn.close()
+            with lock:
+                active["now"] -= 1
+
+    def serve():
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+            except (socket.timeout, OSError):
+                continue
+            threading.Thread(target=handle, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    monkeypatch.setattr(notifier, "API_BASE", f"http://127.0.0.1:{srv.getsockname()[1]}")
+    monkeypatch.setattr(notifier, "TOTAL_DEADLINE_SECONDS", 2.0)
     monkeypatch.setattr(notifier, "REQUEST_TIMEOUT_SECONDS", 10.0)
-    monkeypatch.setattr(notifier.time, "sleep", real_time.sleep)
     monkeypatch.setattr(notifier, "BACKOFF_SECONDS", 0.05)
-    release = threading.Event()
-
-    def slow_post(*_a, **_k):
-        release.wait(5)
-        return _resp(200)
-
-    started = real_time.monotonic()
+    monkeypatch.setattr(notifier.time, "sleep", real_time.sleep)
     try:
-        with patch.object(notifier.httpx, "post", side_effect=slow_post):
-            assert notifier.notify_review_needed(episode_id=1) is False
+        started = real_time.monotonic()
+        assert notifier.notify_review_needed(episode_id=1) is False
         elapsed = real_time.monotonic() - started
+        real_time.sleep(0.3)
+        with lock:
+            snapshot = dict(active)
     finally:
-        release.set()
-    assert elapsed < 2.0
+        stop.set()
+        srv.close()
+    assert elapsed < 2.0 + 2.0 / 4 + 0.5
+    assert snapshot["total"] >= 2  # 再試行は行われた
+    assert snapshot["max"] == 1  # 送信が重ならない
+    assert snapshot["now"] == 0  # 戻った時点で進行中の試行が残らない
+
+
+def test_log_mask_only_applies_to_telegram_urls(notifier, caplog):
+    def real_client_post(url, json=None, budget=None):
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True}))
+        with httpx.Client(transport=transport) as client:
+            client.get("https://example.com/bots/health")
+            client.get("https://other.example.com/botfoo/x")
+            return client.post(url, json=json)
+
+    with patch.object(notifier, "_http_post", side_effect=real_client_post):
+        with caplog.at_level("DEBUG", logger="httpx"):
+            notifier.notify_review_needed(episode_id=1)
+    assert "https://example.com/bots/health" in caplog.text
+    assert "https://other.example.com/botfoo/x" in caplog.text
+    assert TOKEN not in caplog.text
 
 
 def test_httpx_request_log_masks_bot_token(notifier, caplog):
-    def real_client_post(url, json=None, timeout=None):
+    def real_client_post(url, json=None, budget=None):
         transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True}))
         with httpx.Client(transport=transport) as client:
-            return client.post(url, json=json, timeout=timeout)
+            return client.post(url, json=json)
 
-    with patch.object(notifier.httpx, "post", side_effect=real_client_post):
+    with patch.object(notifier, "_http_post", side_effect=real_client_post):
         with caplog.at_level("DEBUG", logger="httpx"):
             assert notifier.notify_review_needed(episode_id=1) is True
     assert any("HTTP Request" in r.getMessage() for r in caplog.records)
     assert TOKEN not in caplog.text and "SECRET-token-value" not in caplog.text
-    assert "/bot[REDACTED]/sendMessage" in caplog.text
+    assert "https://api.telegram.org/bot[REDACTED]/sendMessage" in caplog.text
 
 
-@pytest.mark.parametrize("bad", ["nan", "inf", "-1", "abc", True])
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity", "-1", '"abc"', "true"])
 def test_invalid_retry_after_falls_back_to_backoff(notifier, monkeypatch, bad):
     sleeps = []
     monkeypatch.setattr(notifier.time, "sleep", sleeps.append)
-    body = '{"ok": false, "parameters": {"retry_after": %s}}' % (
-        bad if bad in ("nan", "inf", "-1", True) and bad is not True else ('"abc"' if bad == "abc" else "true")
-    )
+    body = '{"ok": false, "parameters": {"retry_after": %s}}' % bad
     request = httpx.Request("POST", "https://api.telegram.org/botX/sendMessage")
     bad_resp = httpx.Response(429, content=body.encode(), request=request)
-    with patch.object(notifier.httpx, "post", side_effect=[bad_resp, _resp(200)]):
+    with patch.object(notifier, "_http_post", side_effect=[bad_resp, _resp(200)]):
         assert notifier.notify_review_needed(episode_id=1) is True
     assert sleeps == [notifier.BACKOFF_SECONDS]
 
@@ -419,7 +467,7 @@ def test_unconfigured_sender_skips_without_request(monkeypatch):
     get_settings.cache_clear()
     from app.services import telegram_notifier
 
-    with patch.object(telegram_notifier.httpx, "post") as post:
+    with patch.object(telegram_notifier, "_http_post") as post:
         assert telegram_notifier.notify_review_needed(episode_id=1) is False
     post.assert_not_called()
 
@@ -430,7 +478,7 @@ def test_logs_never_contain_secrets(notifier, caplog):
         _resp(500),
         _resp(429, {"ok": False, "description": "BODY-SECRET", "parameters": {"retry_after": 1}}),
     ]
-    with patch.object(notifier.httpx, "post", side_effect=errors):
+    with patch.object(notifier, "_http_post", side_effect=errors):
         with caplog.at_level("DEBUG"):
             assert notifier.notify_review_needed(episode_id=1) is False
     assert caplog.records

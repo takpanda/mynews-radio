@@ -7,7 +7,6 @@ Bot token は設定からのみ読み込み、本文・ログ・例外へ含め�
 import logging
 import math
 import re
-import threading
 import time
 from typing import Any
 
@@ -20,12 +19,16 @@ logger = logging.getLogger(__name__)
 _MAX_ERROR_LENGTH = 240
 # 有限リトライ設定。HTTP I/O とバックオフを含む実時間の期限
 # TOTAL_DEADLINE_SECONDS を超えたら、送信処理から制御を返す。
-TOTAL_DEADLINE_SECONDS = 40.0
+# 1試行の予算を B とすると、接続/書込/読取の各timeoutを B/4 にし、本文の受信も
+# 試行期限で打ち切るため、超過は最大 B/4（≦2.5s）。35 + 2.5 で約40秒に収まる。
+TOTAL_DEADLINE_SECONDS = 35.0
+API_BASE = "https://api.telegram.org"
+_MAX_RESPONSE_BYTES = 65536
 MAX_ATTEMPTS = 3
 BACKOFF_SECONDS = 1.0  # 1s -> 2s の指数バックオフ
 RETRY_AFTER_MAX_SECONDS = 5.0  # 429 の retry_after はこの秒数で切り詰める
 REQUEST_TIMEOUT_SECONDS = 10.0
-_BOT_URL_PATTERN = re.compile(r"/bot[^/\s\"']+/")
+_BOT_URL_PATTERN = re.compile(r"(https://api\.telegram\.org/bot)[^/\s\"']+(/)")
 
 
 class _RedactBotTokenFilter(logging.Filter):
@@ -36,8 +39,8 @@ class _RedactBotTokenFilter(logging.Filter):
             message = record.getMessage()
         except Exception:
             return True
-        if "/bot" in message:
-            record.msg = _BOT_URL_PATTERN.sub("/bot[REDACTED]/", message)
+        if "api.telegram.org/bot" in message:
+            record.msg = _BOT_URL_PATTERN.sub(r"\1[REDACTED]\2", message)
             record.args = ()
         return True
 
@@ -79,28 +82,23 @@ def _retry_after_seconds(response: httpx.Response | None) -> float | None:
         return None
 
 
-def _post_with_deadline(endpoint: str, payload: dict, timeout: float) -> httpx.Response:
-    """httpx.post を実時間の期限付きで実行する。
+def _http_post(endpoint: str, *, json: dict, budget: float) -> httpx.Response:
+    """1試行を budget 秒以内に同期で完了（または例外で終了）させる。
 
-    httpx の timeout は接続/読み取り等の個別処理ごとなので、総時間は保証されない。
-    daemon スレッドで実行し、期限に達したら待たずに制御を返す。
+    接続・書込・読取の各timeoutを budget/4 にし、本文受信も試行期限で打ち切る。
+    スレッドは使わず、戻った時点で接続は閉じており、進行中の送信は残らない。
     """
-    result: dict[str, Any] = {}
-
-    def run() -> None:
-        try:
-            result["response"] = httpx.post(endpoint, json=payload, timeout=timeout)
-        except BaseException as exc:  # noqa: BLE001 - 呼び出し側スレッドで再送出する
-            result["error"] = exc
-
-    worker = threading.Thread(target=run, name="telegram-send", daemon=True)
-    worker.start()
-    worker.join(timeout)
-    if worker.is_alive():
-        raise httpx.TimeoutException("total deadline exceeded")
-    if "error" in result:
-        raise result["error"]
-    return result["response"]
+    attempt_end = time.monotonic() + budget
+    with httpx.Client(timeout=httpx.Timeout(budget / 4)) as client:
+        with client.stream("POST", endpoint, json=json) as response:
+            body = b""
+            for chunk in response.iter_bytes():
+                body += chunk
+                if time.monotonic() > attempt_end or len(body) > _MAX_RESPONSE_BYTES:
+                    raise httpx.ReadTimeout("attempt deadline exceeded")
+            return httpx.Response(
+                response.status_code, content=body, request=response.request
+            )
 
 
 def _send_message(text: str, kind: str = "unknown") -> bool:
@@ -109,7 +107,7 @@ def _send_message(text: str, kind: str = "unknown") -> bool:
         logger.warning("Telegram notification skipped: sender is not configured")
         return False
 
-    endpoint = f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage"
+    endpoint = f"{API_BASE}/bot{settings.telegram_bot_token}/sendMessage"
     last_reason = "unknown"
     attempts = 0
     deadline = time.monotonic() + TOTAL_DEADLINE_SECONDS
@@ -121,10 +119,10 @@ def _send_message(text: str, kind: str = "unknown") -> bool:
         attempts = attempt
         wait = BACKOFF_SECONDS * (2 ** (attempt - 1))
         try:
-            response = _post_with_deadline(
+            response = _http_post(
                 endpoint,
-                {"chat_id": settings.telegram_chat_id, "text": text},
-                min(REQUEST_TIMEOUT_SECONDS, remaining),
+                json={"chat_id": settings.telegram_chat_id, "text": text},
+                budget=min(REQUEST_TIMEOUT_SECONDS, remaining),
             )
             response.raise_for_status()
             if attempt > 1:
