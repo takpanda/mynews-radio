@@ -14,6 +14,9 @@ from app.programs.profiles import ProgramProfile, validate_program_profile
 _RADIO_REPEATABLE_KINDS = frozenset({"transition", "news"})
 # A repeatable kind that may be absent (the first article needs no transition).
 _RADIO_OPTIONAL_KINDS = frozenset({"transition"})
+# A radio news block this short (but below min_lines) is broadcastable, so it is
+# reported as a warning instead of a critical issue (BEE-699).
+_RADIO_SHORT_NEWS_MIN_LINES = 2
 
 
 class ScriptValidator:
@@ -184,11 +187,24 @@ class ScriptValidator:
                     count = len(block_indices)
                     if segment.min_lines <= count <= segment.max_lines:
                         continue
-                    issues.append(self._issue(
-                        "SEGMENT_LINE_COUNT",
-                        f"{segment.id}（{segment.kind}）セグメントのブロックが{count}行です（1ブロックあたり{segment.min_lines}〜{segment.max_lines}行である必要があります）",
-                        block_indices,
-                    ))
+                    message = (
+                        f"{segment.id}（{segment.kind}）セグメントのブロックが{count}行です"
+                        f"（1ブロックあたり{segment.min_lines}〜{segment.max_lines}行である必要があります）"
+                    )
+                    if (
+                        segment.kind == "news"
+                        and _RADIO_SHORT_NEWS_MIN_LINES <= count < segment.min_lines
+                    ):
+                        # The [WARN] prefix keeps the string-based lint path
+                        # (lint_messages) classified as a warning as well.
+                        issues.append(self._issue(
+                            "SEGMENT_LINE_COUNT",
+                            f"[WARN][SEGMENT_LINE_COUNT] {message}",
+                            block_indices,
+                            severity="warning",
+                        ))
+                        continue
+                    issues.append(self._issue("SEGMENT_LINE_COUNT", message, block_indices))
                 continue
             indices = [
                 index for block_id, _, block_indices in blocks
@@ -389,12 +405,14 @@ class ScriptValidator:
         return issues
 
     @staticmethod
-    def _issue(code: str, message: str, line_indices: list[int]) -> dict[str, Any]:
+    def _issue(
+        code: str, message: str, line_indices: list[int], severity: str = "error",
+    ) -> dict[str, Any]:
         return {
             "code": code,
             "message": message,
             "line_indices": line_indices,
-            "severity": "error",
+            "severity": severity,
         }
 
     @staticmethod

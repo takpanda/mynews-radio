@@ -613,7 +613,13 @@ def validate_final_script(
             key = (str(item.get("code")), str(item.get("message")))
             if key not in seen:
                 seen.add(key)
-                result.append(item)
+                result.append(dict(item))
+            else:
+                # Same finding from another check path (e.g. lint vs. structure):
+                # keep the first item but do not lose its line references.
+                kept = next(r for r in result if (str(r.get("code")), str(r.get("message"))) == key)
+                if not kept.get("line_indices") and item.get("line_indices"):
+                    kept["line_indices"] = list(item["line_indices"])
         return result
 
     critical = unique(critical)
