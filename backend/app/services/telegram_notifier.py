@@ -12,7 +12,7 @@ import socket
 import threading
 import time
 import urllib.request
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 from typing import Any
 
 import httpcore
@@ -158,9 +158,11 @@ def _resolve_with_deadline(host: str, port: int, deadline: float) -> list[str]:
     worker = threading.Thread(target=run, name="telegram-resolve", daemon=True)
     try:
         worker.start()
-    except BaseException:
+    except BaseException as exc:
         _RESOLVER_SLOTS.release()  # 起動に失敗したワーカーの finally は走らない
-        raise httpcore.ConnectError("could not start resolver thread") from None
+        if isinstance(exc, Exception):
+            raise httpcore.ConnectError("could not start resolver thread") from None
+        raise  # KeyboardInterrupt 等の中断は握りつぶさず伝播させる
     worker.join(remaining)
     if worker.is_alive():
         raise httpcore.ConnectTimeout("name resolution exceeded attempt deadline")
@@ -291,12 +293,12 @@ def _http_post(endpoint: str, *, json: dict, budget: float) -> httpx.Response:
         # 構造化された入力で渡す（IPv6 リテラルの括弧の再組み立てを避ける）
         proxy_origin = httpcore.URL(
             scheme=proxy_url.scheme.encode(),
-            host=proxy_url.host.encode(),
+            host=proxy_url.raw_host,  # 国際化ドメイン名は ASCII(punycode) のまま
             port=proxy_url.port,
             target=b"/",
         )
         proxy_auth = (
-            (unquote(proxy_url.username), unquote(proxy_url.password))
+            (proxy_url.username, proxy_url.password)  # httpx が一度だけデコード済み
             if proxy_url.username
             else None
         )

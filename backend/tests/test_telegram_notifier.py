@@ -584,6 +584,45 @@ def test_ipv6_proxy_reaches_connect_with_brackets_removed(notifier, monkeypatch)
     assert seen and all(entry == ("::1", 8080) for entry in seen)
 
 
+def test_idn_proxy_host_and_percent_auth_match_httpx(notifier, monkeypatch):
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://us%40er:p%2540ss@プロキシ.example:3128")
+    seen = {}
+
+    class FakePool:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+            raise notifier.httpcore.ConnectError("stop")
+
+    monkeypatch.setattr(notifier.httpcore, "HTTPProxy", FakePool)
+    monkeypatch.setattr(notifier.time, "sleep", lambda s: None)
+    assert notifier.notify_review_needed(episode_id=1) is False
+    expected = httpx.Proxy("http://us%40er:p%2540ss@プロキシ.example:3128")
+    assert seen["proxy_url"].host == expected.url.raw_host  # punycode のまま
+    assert seen["proxy_url"].host == b"xn--" + seen["proxy_url"].host[4:]
+    assert seen["proxy_auth"] == ("us@er", "p%40ss")  # 一度だけデコード
+
+
+def test_keyboard_interrupt_during_resolver_start_propagates_and_returns_slot(notifier, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(notifier, "_RESOLVER_SLOTS", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(notifier, "API_BASE", "http://interrupt.invalid:80")
+    original_start = threading.Thread.start
+
+    def interrupting_start(self):
+        if self.name == "telegram-resolve":
+            raise KeyboardInterrupt
+        return original_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", interrupting_start)
+    with pytest.raises(KeyboardInterrupt):
+        notifier._send_message("x", kind="success")
+    monkeypatch.setattr(threading.Thread, "start", original_start)
+    assert notifier._RESOLVER_SLOTS.acquire(blocking=False)  # 中断でも枠は戻る
+
+
 def test_resolver_thread_start_failure_returns_slot(notifier, monkeypatch):
     import threading
 
