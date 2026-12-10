@@ -623,6 +623,62 @@ def test_keyboard_interrupt_during_resolver_start_propagates_and_returns_slot(no
     assert notifier._RESOLVER_SLOTS.acquire(blocking=False)  # 中断でも枠は戻る
 
 
+def test_proxy_auth_with_empty_username_matches_httpx(notifier, monkeypatch):
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://:secret@proxy.invalid:8080")
+    seen = {}
+
+    class FakePool:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+            raise notifier.httpcore.ConnectError("stop")
+
+    monkeypatch.setattr(notifier.httpcore, "HTTPProxy", FakePool)
+    monkeypatch.setattr(notifier.time, "sleep", lambda s: None)
+    assert notifier.notify_review_needed(episode_id=1) is False
+    assert seen["proxy_auth"] == httpx.Proxy("http://:secret@proxy.invalid:8080").auth == ("", "secret")
+
+
+def test_interrupt_after_worker_started_keeps_slot_until_worker_finishes(notifier, monkeypatch):
+    import socket
+    import threading
+
+    monkeypatch.setattr(notifier, "_RESOLVER_SLOTS", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(notifier, "API_BASE", "http://started.invalid:80")
+    release_dns = threading.Event()
+    entered = threading.Event()
+
+    def blocking_getaddrinfo(*_a, **_k):
+        entered.set()
+        release_dns.wait(5)
+        return []
+
+    monkeypatch.setattr(socket, "getaddrinfo", blocking_getaddrinfo)
+    original_start = threading.Thread.start
+    errors = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: errors.append(args))
+
+    def start_then_interrupt(self):
+        original_start(self)
+        if self.name == "telegram-resolve":
+            assert entered.wait(2)  # ワーカーが名前解決中の状態で割り込む
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(threading.Thread, "start", start_then_interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            notifier._send_message("x", kind="success")
+        # 実行中のワーカーが枠を保持している
+        assert not notifier._RESOLVER_SLOTS.acquire(blocking=False)
+    finally:
+        release_dns.set()
+        monkeypatch.setattr(threading.Thread, "start", original_start)
+    assert notifier._RESOLVER_SLOTS.acquire(timeout=2)  # 終了後に一度だけ返る
+    notifier._RESOLVER_SLOTS.release()
+    assert errors == []  # 二重返却(ValueError)なし
+
+
 def test_resolver_thread_start_failure_returns_slot(notifier, monkeypatch):
     import threading
 

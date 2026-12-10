@@ -141,7 +141,16 @@ def _resolve_with_deadline(host: str, port: int, deadline: float) -> list[str]:
 
     result: dict[str, Any] = {}
 
+    # スロットの返却責任は「ワーカーが動き出したらワーカー、起動に失敗したら呼び出し側」の
+    # どちらか一方だけに決める（二重返却・実行中の早期返却を防ぐ）。
+    ownership_lock = threading.Lock()
+    owner: dict[str, str | None] = {"who": None}
+
     def run() -> None:
+        with ownership_lock:
+            if owner["who"] == "caller":  # 呼び出し側が既に枠を返した
+                return
+            owner["who"] = "worker"
         try:
             infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
             result["ips"] = list(dict.fromkeys(info[4][0] for info in infos))
@@ -159,7 +168,10 @@ def _resolve_with_deadline(host: str, port: int, deadline: float) -> list[str]:
     try:
         worker.start()
     except BaseException as exc:
-        _RESOLVER_SLOTS.release()  # 起動に失敗したワーカーの finally は走らない
+        with ownership_lock:
+            if owner["who"] is None:  # ワーカー未起動のときだけ呼び出し側が返す
+                owner["who"] = "caller"
+                _RESOLVER_SLOTS.release()
         if isinstance(exc, Exception):
             raise httpcore.ConnectError("could not start resolver thread") from None
         raise  # KeyboardInterrupt 等の中断は握りつぶさず伝播させる
@@ -297,11 +309,7 @@ def _http_post(endpoint: str, *, json: dict, budget: float) -> httpx.Response:
             port=proxy_url.port,
             target=b"/",
         )
-        proxy_auth = (
-            (proxy_url.username, proxy_url.password)  # httpx が一度だけデコード済み
-            if proxy_url.username
-            else None
-        )
+        proxy_auth = httpx.Proxy(proxy).auth  # httpx の公開APIが返す（デコード済み）認証情報
         pool_factory = lambda: httpcore.HTTPProxy(  # noqa: E731
             proxy_url=proxy_origin, proxy_auth=proxy_auth, **options
         )
