@@ -5,7 +5,9 @@ Bot token は設定からのみ読み込み、本文・ログ・例外へ含め�
 """
 
 import logging
+import math
 import re
+import threading
 import time
 from typing import Any
 
@@ -16,12 +18,34 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 
 _MAX_ERROR_LENGTH = 240
-# 有限リトライ設定。最悪所要時間 = timeout*MAX_ATTEMPTS + 待機合計
-# = 10*3 + (retry_after 上限 5s * 2) = 40s 以内に収める。
+# 有限リトライ設定。HTTP I/O とバックオフを含む実時間の期限
+# TOTAL_DEADLINE_SECONDS を超えたら、送信処理から制御を返す。
+TOTAL_DEADLINE_SECONDS = 40.0
 MAX_ATTEMPTS = 3
 BACKOFF_SECONDS = 1.0  # 1s -> 2s の指数バックオフ
 RETRY_AFTER_MAX_SECONDS = 5.0  # 429 の retry_after はこの秒数で切り詰める
 REQUEST_TIMEOUT_SECONDS = 10.0
+_BOT_URL_PATTERN = re.compile(r"/bot[^/\s\"']+/")
+
+
+class _RedactBotTokenFilter(logging.Filter):
+    """httpx の INFO リクエストログに含まれる Bot token 入り URL をマスクする。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:
+            return True
+        if "/bot" in message:
+            record.msg = _BOT_URL_PATTERN.sub("/bot[REDACTED]/", message)
+            record.args = ()
+        return True
+
+
+_httpx_logger = logging.getLogger("httpx")
+if not any(isinstance(f, _RedactBotTokenFilter) for f in _httpx_logger.filters):
+    _httpx_logger.addFilter(_RedactBotTokenFilter())
+
 _SECRET_PATTERNS = (
     re.compile(r"(?i)(?:bot)?\d{6,}:[A-Za-z0-9_-]{20,}"),
     re.compile(r"(?i)(api[_ -]?key|token|password|secret)\s*[:=]\s*[^\s,;]+"),
@@ -43,11 +67,40 @@ def _retry_after_seconds(response: httpx.Response | None) -> float | None:
     """Telegram 429 の parameters.retry_after を取り出す（無ければ None）。"""
     try:
         value = response.json()["parameters"]["retry_after"]  # type: ignore[union-attr]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
             return None
         return float(value)
     except Exception:
         return None
+
+
+def _post_with_deadline(endpoint: str, payload: dict, timeout: float) -> httpx.Response:
+    """httpx.post を実時間の期限付きで実行する。
+
+    httpx の timeout は接続/読み取り等の個別処理ごとなので、総時間は保証されない。
+    daemon スレッドで実行し、期限に達したら待たずに制御を返す。
+    """
+    result: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            result["response"] = httpx.post(endpoint, json=payload, timeout=timeout)
+        except BaseException as exc:  # noqa: BLE001 - 呼び出し側スレッドで再送出する
+            result["error"] = exc
+
+    worker = threading.Thread(target=run, name="telegram-send", daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        raise httpx.TimeoutException("total deadline exceeded")
+    if "error" in result:
+        raise result["error"]
+    return result["response"]
 
 
 def _send_message(text: str, kind: str = "unknown") -> bool:
@@ -59,14 +112,19 @@ def _send_message(text: str, kind: str = "unknown") -> bool:
     endpoint = f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage"
     last_reason = "unknown"
     attempts = 0
+    deadline = time.monotonic() + TOTAL_DEADLINE_SECONDS
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            last_reason = last_reason if attempts else "DeadlineExceeded"
+            break
         attempts = attempt
         wait = BACKOFF_SECONDS * (2 ** (attempt - 1))
         try:
-            response = httpx.post(
+            response = _post_with_deadline(
                 endpoint,
-                json={"chat_id": settings.telegram_chat_id, "text": text},
-                timeout=REQUEST_TIMEOUT_SECONDS,
+                {"chat_id": settings.telegram_chat_id, "text": text},
+                min(REQUEST_TIMEOUT_SECONDS, remaining),
             )
             response.raise_for_status()
             if attempt > 1:
@@ -96,7 +154,8 @@ def _send_message(text: str, kind: str = "unknown") -> bool:
         if not retryable:
             break
         if attempt < MAX_ATTEMPTS:
-            time.sleep(wait)
+            # 期限を超えて待たない（超える場合は残り時間で打ち切り、次ループで終了）
+            time.sleep(max(0.0, min(wait, deadline - time.monotonic())))
 
     logger.warning(
         "Telegram notification failed (kind=%s, attempts=%d, reason=%s)",

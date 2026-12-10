@@ -356,11 +356,60 @@ def test_429_retry_after_is_used_and_capped(notifier, monkeypatch):
     assert sleeps == [2.0, notifier.RETRY_AFTER_MAX_SECONDS]
 
 
-def test_worst_case_duration_within_40_seconds(notifier):
-    worst = notifier.REQUEST_TIMEOUT_SECONDS * notifier.MAX_ATTEMPTS + notifier.RETRY_AFTER_MAX_SECONDS * (
-        notifier.MAX_ATTEMPTS - 1
+def test_total_deadline_is_bounded(notifier):
+    assert notifier.TOTAL_DEADLINE_SECONDS <= 40
+
+
+def test_slow_transport_returns_at_deadline(notifier, monkeypatch):
+    import threading
+    import time as real_time
+
+    monkeypatch.setattr(notifier, "TOTAL_DEADLINE_SECONDS", 0.5)
+    monkeypatch.setattr(notifier, "REQUEST_TIMEOUT_SECONDS", 10.0)
+    monkeypatch.setattr(notifier.time, "sleep", real_time.sleep)
+    monkeypatch.setattr(notifier, "BACKOFF_SECONDS", 0.05)
+    release = threading.Event()
+
+    def slow_post(*_a, **_k):
+        release.wait(5)
+        return _resp(200)
+
+    started = real_time.monotonic()
+    try:
+        with patch.object(notifier.httpx, "post", side_effect=slow_post):
+            assert notifier.notify_review_needed(episode_id=1) is False
+        elapsed = real_time.monotonic() - started
+    finally:
+        release.set()
+    assert elapsed < 2.0
+
+
+def test_httpx_request_log_masks_bot_token(notifier, caplog):
+    def real_client_post(url, json=None, timeout=None):
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True}))
+        with httpx.Client(transport=transport) as client:
+            return client.post(url, json=json, timeout=timeout)
+
+    with patch.object(notifier.httpx, "post", side_effect=real_client_post):
+        with caplog.at_level("DEBUG", logger="httpx"):
+            assert notifier.notify_review_needed(episode_id=1) is True
+    assert any("HTTP Request" in r.getMessage() for r in caplog.records)
+    assert TOKEN not in caplog.text and "SECRET-token-value" not in caplog.text
+    assert "/bot[REDACTED]/sendMessage" in caplog.text
+
+
+@pytest.mark.parametrize("bad", ["nan", "inf", "-1", "abc", True])
+def test_invalid_retry_after_falls_back_to_backoff(notifier, monkeypatch, bad):
+    sleeps = []
+    monkeypatch.setattr(notifier.time, "sleep", sleeps.append)
+    body = '{"ok": false, "parameters": {"retry_after": %s}}' % (
+        bad if bad in ("nan", "inf", "-1", True) and bad is not True else ('"abc"' if bad == "abc" else "true")
     )
-    assert worst <= 40
+    request = httpx.Request("POST", "https://api.telegram.org/botX/sendMessage")
+    bad_resp = httpx.Response(429, content=body.encode(), request=request)
+    with patch.object(notifier.httpx, "post", side_effect=[bad_resp, _resp(200)]):
+        assert notifier.notify_review_needed(episode_id=1) is True
+    assert sleeps == [notifier.BACKOFF_SECONDS]
 
 
 def test_unconfigured_sender_skips_without_request(monkeypatch):
