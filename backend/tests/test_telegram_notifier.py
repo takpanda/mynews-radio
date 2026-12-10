@@ -407,6 +407,30 @@ class _StallServer:
 
         conn.settimeout(0.05)
         sent_head = False
+        if self.behavior == "gzip429_then_200":
+            try:
+                conn.settimeout(2.0)
+                conn.recv(65536)  # リクエストを読み捨てる
+                with self.lock:
+                    index = len(self.eofs) - 1
+                if index == 0:
+                    body = b"\x00broken-gzip-body"
+                    conn.sendall(
+                        b"HTTP/1.1 429 Too Many Requests\r\nContent-Encoding: gzip\r\n"
+                        b"Content-Type: application/json\r\nContent-Length: %d\r\n"
+                        b"Connection: close\r\n\r\n" % len(body) + body
+                    )
+                else:
+                    conn.sendall(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                        b"Content-Length: 2\r\nConnection: close\r\n\r\n{}"
+                    )
+            except OSError:
+                pass
+            finally:
+                conn.close()
+                eof.set()
+            return
         try:
             while not self.stop.is_set():
                 try:
@@ -510,12 +534,54 @@ def test_no_proxy_bypasses_proxy(notifier, stall_server, monkeypatch):
     assert target.accepted >= 1
 
 
-def test_429_with_undecodable_body_still_retries(notifier):
-    request = httpx.Request("POST", "https://api.telegram.org/botX/sendMessage")
-    garbage = httpx.Response(429, content=b"\x1f\x8bnot-json-or-gzip", request=request)
-    with patch.object(notifier, "_http_post", side_effect=[garbage, _resp(200)]) as post:
-        assert notifier.notify_review_needed(episode_id=1) is True
-    assert post.call_count == 2
+def test_429_with_undecodable_gzip_body_retries_through_real_transport(notifier, stall_server, monkeypatch):
+    server = stall_server("gzip429_then_200", 10.0)
+    monkeypatch.setattr(notifier, "BACKOFF_SECONDS", 0.05)
+    assert notifier.notify_review_needed(episode_id=1) is True
+    assert server.accepted == 2
+
+
+def test_proxy_selection_matches_httpx_rules(monkeypatch):
+    from app.services import telegram_notifier as n
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    url = "https://api.telegram.org/botX/sendMessage"
+
+    assert n._env_proxy_for(url) is None
+    monkeypatch.setenv("ALL_PROXY", "http://all-proxy:3128")
+    assert n._env_proxy_for(url) == "http://all-proxy:3128"
+    monkeypatch.setenv("HTTPS_PROXY", "http://https-proxy:3128")
+    assert n._env_proxy_for(url) == "http://https-proxy:3128"  # スキーム別が優先
+    monkeypatch.setenv("NO_PROXY", "https://api.telegram.org")  # URL形式
+    assert n._env_proxy_for(url) is None
+    monkeypatch.setenv("NO_PROXY", "telegram.org")  # サフィックス一致
+    assert n._env_proxy_for(url) is None
+    monkeypatch.setenv("NO_PROXY", ".telegram.org")
+    assert n._env_proxy_for(url) is None
+    monkeypatch.setenv("NO_PROXY", "example.com")
+    assert n._env_proxy_for(url) == "http://https-proxy:3128"
+    monkeypatch.setenv("NO_PROXY", "*")
+    assert n._env_proxy_for(url) is None
+
+
+def test_resolver_slots_exhausted_still_honors_deadline(notifier, monkeypatch):
+    import socket
+    import threading
+    import time as real_time
+
+    monkeypatch.setattr(notifier, "_RESOLVER_SLOTS", threading.BoundedSemaphore(1))
+    notifier._RESOLVER_SLOTS.acquire()  # 空きなし
+    monkeypatch.setattr(notifier, "TOTAL_DEADLINE_SECONDS", 0.3)
+    monkeypatch.setattr(notifier, "API_BASE", "http://slot-test.invalid:80")
+    monkeypatch.setattr(notifier.time, "sleep", _REAL_SLEEP)
+    called = []
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: called.append(1) or [])
+    started = real_time.monotonic()
+    assert notifier.notify_review_needed(episode_id=1) is False
+    assert real_time.monotonic() - started < 0.3 + 0.3
+    assert called == []
 
 
 def test_4xx_is_final_even_if_body_stalls(notifier, stall_server):

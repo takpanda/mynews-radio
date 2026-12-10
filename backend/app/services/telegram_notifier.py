@@ -119,6 +119,10 @@ class _DeadlineStream(httpcore.NetworkStream):
         return self._inner.get_extra_info(info)
 
 
+# 期限後も残りうる名前解決スレッドの同時実行数を制限する。
+_RESOLVER_SLOTS = threading.BoundedSemaphore(4)
+
+
 def _resolve_with_deadline(host: str, port: int, deadline: float) -> list[str]:
     """名前解決を期限内で終える。期限超過時は待たずに ConnectTimeout。
 
@@ -143,10 +147,14 @@ def _resolve_with_deadline(host: str, port: int, deadline: float) -> list[str]:
             result["ips"] = list(dict.fromkeys(info[4][0] for info in infos))
         except OSError as exc:
             result["error"] = exc
+        finally:
+            _RESOLVER_SLOTS.release()
 
     remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise httpcore.ConnectTimeout("attempt deadline exceeded")
+    # 空きスロットが無ければ期限まで待ち、取れなければ ConnectTimeout（期限は守る）
+    if remaining <= 0 or not _RESOLVER_SLOTS.acquire(timeout=remaining):
+        raise httpcore.ConnectTimeout("no resolver slot before attempt deadline")
+    remaining = max(deadline - time.monotonic(), 0.0)
     worker = threading.Thread(target=run, name="telegram-resolve", daemon=True)
     worker.start()
     worker.join(remaining)
@@ -185,12 +193,69 @@ class _DeadlineBackend(httpcore.NetworkBackend):
         self._inner.sleep(seconds)
 
 
-def _env_proxy_for(scheme: str, host: str) -> str | None:
-    """HTTP(S)_PROXY / NO_PROXY の環境変数からプロキシURLを選ぶ（従来の httpx と同じ入力）。"""
-    proxy = urllib.request.getproxies_environment().get(scheme)
-    if not proxy or urllib.request.proxy_bypass_environment(host):
+def _proxy_mount_rules() -> list[tuple[str, str | None]]:
+    """httpx（trust_env=True）と同じ規則で環境変数から (パターン, プロキシURL|None) を作る。
+
+    HTTP_PROXY / HTTPS_PROXY / ALL_PROXY と、URL形式・ドメイン・IP・`*` を含む NO_PROXY。
+    """
+    info = urllib.request.getproxies()
+    rules: list[tuple[str, str | None]] = []
+    for scheme in ("http", "https", "all"):
+        value = info.get(scheme)
+        if value:
+            rules.append((f"{scheme}://", value if "://" in value else f"http://{value}"))
+    for host in (h.strip() for h in info.get("no", "").split(",")):
+        if host == "*":
+            return []
+        if not host:
+            continue
+        if "://" in host:
+            rules.append((host, None))
+        elif _is_ip(host, socket.AF_INET):
+            rules.append((f"all://{host}", None))
+        elif _is_ip(host, socket.AF_INET6):
+            rules.append((f"all://[{host}]", None))
+        elif host.lower() == "localhost":
+            rules.append((f"all://{host}", None))
+        else:
+            rules.append((f"all://*{host}", None))
+    return rules
+
+
+def _is_ip(value: str, family: int) -> bool:
+    try:
+        socket.inet_pton(family, value)
+        return True
+    except OSError:
+        return False
+
+
+def _env_proxy_for(endpoint: str) -> str | None:
+    """環境変数に基づくプロキシURL（直接接続なら None）。選択規則は httpx と同じ。"""
+    target = httpx.URL(endpoint)
+    matched: list[tuple[tuple[int, int, int], str | None]] = []
+    for pattern, proxy in _proxy_mount_rules():
+        url = httpx.URL(pattern)
+        scheme = "" if url.scheme == "all" else url.scheme
+        host = "" if url.host == "*" else url.host
+        if scheme and scheme != target.scheme:
+            continue
+        if host:
+            if host.startswith("*."):
+                regex = rf"^.+\.{re.escape(host[2:])}$"
+            elif host.startswith("*"):
+                regex = rf"^(.+\.)?{re.escape(host[1:])}$"
+            else:
+                regex = rf"^{re.escape(host)}$"
+            if not re.match(regex, target.host):
+                continue
+        if url.port is not None and url.port != target.port:
+            continue
+        priority = (0 if url.port is not None else 1, -len(host), -len(scheme))
+        matched.append((priority, proxy))
+    if not matched:
         return None
-    return proxy
+    return min(matched, key=lambda item: item[0])[1]
 
 
 def _http_post(endpoint: str, *, json: dict, budget: float) -> httpx.Response:
@@ -203,7 +268,6 @@ def _http_post(endpoint: str, *, json: dict, budget: float) -> httpx.Response:
     """
     deadline = time.monotonic() + budget
     parts = urlsplit(endpoint)
-    host = parts.hostname or ""
     body_bytes = _json.dumps(json, ensure_ascii=False).encode("utf-8")
     headers = [
         (b"Host", parts.netloc.encode()),
@@ -217,7 +281,7 @@ def _http_post(endpoint: str, *, json: dict, budget: float) -> httpx.Response:
         "network_backend": _DeadlineBackend(deadline),
         "max_connections": 1,
     }
-    proxy = _env_proxy_for(parts.scheme, host)
+    proxy = _env_proxy_for(endpoint)
     if proxy:
         proxy_parts = urlsplit(proxy)
         proxy_origin = f"{proxy_parts.scheme or 'http'}://{proxy_parts.hostname}"
