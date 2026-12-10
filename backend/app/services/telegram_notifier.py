@@ -4,10 +4,15 @@
 Bot token は設定からのみ読み込み、本文・ログ・例外へ含めない。
 """
 
+import json as _json
 import logging
 import math
 import re
+import socket
+import threading
 import time
+import urllib.request
+from urllib.parse import unquote, urlsplit
 from typing import Any
 
 import httpcore
@@ -114,50 +119,152 @@ class _DeadlineStream(httpcore.NetworkStream):
         return self._inner.get_extra_info(info)
 
 
+def _resolve_with_deadline(host: str, port: int, deadline: float) -> list[str]:
+    """名前解決を期限内で終える。期限超過時は待たずに ConnectTimeout。
+
+    getaddrinfo は中断できないため daemon スレッドで実行する（POST はまだ始まっていない）。
+    """
+    try:
+        socket.inet_pton(socket.AF_INET, host)
+        return [host]
+    except OSError:
+        pass
+    try:
+        socket.inet_pton(socket.AF_INET6, host)
+        return [host]
+    except OSError:
+        pass
+
+    result: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            result["ips"] = list(dict.fromkeys(info[4][0] for info in infos))
+        except OSError as exc:
+            result["error"] = exc
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise httpcore.ConnectTimeout("attempt deadline exceeded")
+    worker = threading.Thread(target=run, name="telegram-resolve", daemon=True)
+    worker.start()
+    worker.join(remaining)
+    if worker.is_alive():
+        raise httpcore.ConnectTimeout("name resolution exceeded attempt deadline")
+    if "error" in result:
+        raise httpcore.ConnectError(f"name resolution failed: {type(result['error']).__name__}")
+    return result["ips"]
+
+
 class _DeadlineBackend(httpcore.NetworkBackend):
+    """名前解決と接続候補ごとの接続に、試行期限の残り時間を適用する。"""
+
     def __init__(self, deadline: float) -> None:
         self._inner = httpcore.SyncBackend()
         self._deadline = deadline
 
     def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
-        remaining = self._deadline - time.monotonic()
-        if remaining <= 0:
-            raise httpcore.ConnectTimeout("attempt deadline exceeded")
-        timeout = remaining if timeout is None else min(timeout, remaining)
-        stream = self._inner.connect_tcp(host, port, timeout, local_address, socket_options)
-        return _DeadlineStream(stream, self._deadline)
+        last_exc: Exception = httpcore.ConnectError("no address candidates")
+        for ip in _resolve_with_deadline(host, port, self._deadline):
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                raise httpcore.ConnectTimeout("attempt deadline exceeded")
+            try:
+                stream = self._inner.connect_tcp(
+                    ip, port, remaining if timeout is None else min(timeout, remaining),
+                    local_address, socket_options,
+                )
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                last_exc = exc
+                continue
+            return _DeadlineStream(stream, self._deadline)
+        raise last_exc
 
     def sleep(self, seconds: float) -> None:
         self._inner.sleep(seconds)
 
 
-def _http_post(endpoint: str, *, json: dict, budget: float) -> httpx.Response:
-    """1試行を budget 秒（接続〜ヘッダー〜本文）以内に同期で完了させる。
+def _env_proxy_for(scheme: str, host: str) -> str | None:
+    """HTTP(S)_PROXY / NO_PROXY の環境変数からプロキシURLを選ぶ（従来の httpx と同じ入力）。"""
+    proxy = urllib.request.getproxies_environment().get(scheme)
+    if not proxy or urllib.request.proxy_bypass_environment(host):
+        return None
+    return proxy
 
-    スレッドは使わず、戻った時点で接続は閉じており、進行中の送信は残らない。
-    ステータスはヘッダー受信時点で確定し、本文は 429（retry_after 用）だけ
-    期限とサイズ上限付きで読む。本文が読めなくてもステータス判定は覆さない。
+
+def _http_post(endpoint: str, *, json: dict, budget: float) -> httpx.Response:
+    """1試行を budget 秒（名前解決〜接続〜ヘッダー〜本文）以内に同期で完了させる。
+
+    httpcore の公開API（ConnectionPool / HTTPProxy / NetworkBackend）だけを使う。
+    スレッドの POST は行わず、戻った時点で接続は閉じている。ステータスはヘッダー受信時点で
+    確定し、本文は 429（retry_after 用）だけ期限とサイズ上限付きで読む。
+    HTTP(S)_PROXY / NO_PROXY は従来どおり反映する。
     """
     deadline = time.monotonic() + budget
-    transport = httpx.HTTPTransport()
-    transport._pool = httpcore.ConnectionPool(  # network_backend は httpcore の公開引数
-        ssl_context=httpx.create_ssl_context(),
-        network_backend=_DeadlineBackend(deadline),
-        max_connections=1,
-    )
-    with httpx.Client(transport=transport, timeout=httpx.Timeout(budget)) as client:
-        with client.stream("POST", endpoint, json=json) as response:
-            body = b""
-            if response.status_code == 429:
-                try:
-                    for chunk in response.iter_bytes():
-                        body += chunk
-                        if len(body) > _MAX_RESPONSE_BYTES:
-                            body = b""
-                            break
-                except httpx.TransportError:
-                    body = b""
-            return httpx.Response(response.status_code, content=body, request=response.request)
+    parts = urlsplit(endpoint)
+    host = parts.hostname or ""
+    body_bytes = _json.dumps(json, ensure_ascii=False).encode("utf-8")
+    headers = [
+        (b"Host", parts.netloc.encode()),
+        (b"Content-Type", b"application/json"),
+        (b"Content-Length", str(len(body_bytes)).encode()),
+        (b"Accept-Encoding", b"identity"),
+        (b"Connection", b"close"),
+    ]
+    options: dict[str, Any] = {
+        "ssl_context": httpx.create_ssl_context(),
+        "network_backend": _DeadlineBackend(deadline),
+        "max_connections": 1,
+    }
+    proxy = _env_proxy_for(parts.scheme, host)
+    if proxy:
+        proxy_parts = urlsplit(proxy)
+        proxy_origin = f"{proxy_parts.scheme or 'http'}://{proxy_parts.hostname}"
+        if proxy_parts.port:
+            proxy_origin += f":{proxy_parts.port}"
+        proxy_auth = (
+            (unquote(proxy_parts.username), unquote(proxy_parts.password or ""))
+            if proxy_parts.username
+            else None
+        )
+        pool_factory = lambda: httpcore.HTTPProxy(  # noqa: E731
+            proxy_url=proxy_origin, proxy_auth=proxy_auth, **options
+        )
+    else:
+        pool_factory = lambda: httpcore.ConnectionPool(**options)  # noqa: E731
+
+    timeout = {"connect": budget, "read": budget, "write": budget, "pool": budget}
+    try:
+        with pool_factory() as pool:
+            with pool.stream(
+                "POST", endpoint, headers=headers, content=body_bytes,
+                extensions={"timeout": timeout},
+            ) as response:
+                status = response.status
+                body = b""
+                if status == 429:
+                    try:
+                        for chunk in response.iter_stream():
+                            body += chunk
+                            if len(body) > _MAX_RESPONSE_BYTES:
+                                body = b""
+                                break
+                    except httpcore.TimeoutException:
+                        body = b""  # 本文が読めなくても 429 の判定は維持する
+                    except (httpcore.NetworkError, httpcore.ProtocolError):
+                        body = b""
+    except httpcore.TimeoutException as exc:
+        raise httpx.TimeoutException(f"{type(exc).__name__}") from None
+    except (
+        httpcore.NetworkError,
+        httpcore.ProxyError,
+        httpcore.ProtocolError,
+        httpcore.UnsupportedProtocol,
+    ) as exc:
+        raise httpx.TransportError(f"{type(exc).__name__}") from None
+    request = httpx.Request("POST", endpoint)
+    return httpx.Response(status, content=body, request=request)
 
 
 def _send_message(text: str, kind: str = "unknown") -> bool:

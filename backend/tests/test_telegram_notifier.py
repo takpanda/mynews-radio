@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 
 import httpx
 import pytest
+from time import sleep as _REAL_SLEEP  # notifier fixture が time.sleep を差し替えるため退避
 
 
 def test_success_message_contains_required_fields(monkeypatch):
@@ -420,7 +421,7 @@ class _StallServer:
                 elif self.behavior == "401_stall" and not sent_head:
                     conn.sendall(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 100\r\n\r\n")
                     sent_head = True
-                real_time.sleep(0.05)
+                _REAL_SLEEP(0.05)
         except OSError:
             pass
         finally:
@@ -445,9 +446,11 @@ def stall_server(notifier, monkeypatch):
         monkeypatch.setattr(notifier, "TOTAL_DEADLINE_SECONDS", deadline)
         monkeypatch.setattr(notifier, "REQUEST_TIMEOUT_SECONDS", 10.0)
         monkeypatch.setattr(notifier, "BACKOFF_SECONDS", 0.05)
-        monkeypatch.setattr(notifier.time, "sleep", real_time.sleep)
+        monkeypatch.setattr(notifier.time, "sleep", _REAL_SLEEP)
         return server
 
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
     yield make
     for server in servers:
         server.close()
@@ -466,6 +469,53 @@ def test_slow_transport_returns_at_deadline_and_closes_connections(notifier, sta
     # 戻った時点でクライアントは接続を閉じている（サーバー側でEOFを観測）
     for eof in list(server.eofs):
         assert eof.wait(2.0)
+
+
+def test_name_resolution_respects_deadline_and_no_post_after_it(notifier, stall_server, monkeypatch):
+    import socket
+    import time as real_time
+
+    server = stall_server("silent", 0.3)
+    monkeypatch.setattr(notifier, "API_BASE", "http://slow-dns.invalid:80")
+
+    def slow_getaddrinfo(*_a, **_k):
+        _REAL_SLEEP(1.0)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", server.sock.getsockname()[1]))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow_getaddrinfo)
+    started = real_time.monotonic()
+    assert notifier.notify_review_needed(episode_id=1) is False
+    assert real_time.monotonic() - started < 0.3 + 0.3
+    _REAL_SLEEP(1.2)  # 解決スレッドが完了しても POST は始まらない
+    assert server.accepted == 0
+
+
+def test_env_proxy_is_used_and_deadline_applies(notifier, stall_server, monkeypatch):
+    import time as real_time
+
+    proxy = stall_server("silent", 1.0)
+    monkeypatch.setattr(notifier, "API_BASE", "http://telegram.invalid:80")
+    monkeypatch.setenv("HTTP_PROXY", proxy.base)
+    started = real_time.monotonic()
+    assert notifier.notify_review_needed(episode_id=1) is False
+    assert real_time.monotonic() - started < 1.0 + 0.5
+    assert proxy.accepted >= 1  # 直接ではなくプロキシへ接続した
+
+
+def test_no_proxy_bypasses_proxy(notifier, stall_server, monkeypatch):
+    target = stall_server("silent", 0.5)
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")  # 到達不能
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    assert notifier.notify_review_needed(episode_id=1) is False
+    assert target.accepted >= 1
+
+
+def test_429_with_undecodable_body_still_retries(notifier):
+    request = httpx.Request("POST", "https://api.telegram.org/botX/sendMessage")
+    garbage = httpx.Response(429, content=b"\x1f\x8bnot-json-or-gzip", request=request)
+    with patch.object(notifier, "_http_post", side_effect=[garbage, _resp(200)]) as post:
+        assert notifier.notify_review_needed(episode_id=1) is True
+    assert post.call_count == 2
 
 
 def test_4xx_is_final_even_if_body_stalls(notifier, stall_server):
