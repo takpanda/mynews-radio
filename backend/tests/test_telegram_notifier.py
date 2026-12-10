@@ -566,6 +566,45 @@ def test_proxy_selection_matches_httpx_rules(monkeypatch):
     assert n._env_proxy_for(url) is None
 
 
+def test_ipv6_proxy_reaches_connect_with_brackets_removed(notifier, monkeypatch):
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://[::1]:8080")
+    assert notifier._env_proxy_for("https://api.telegram.org/botX/sendMessage") == "http://[::1]:8080"
+
+    seen = []
+
+    def fake_connect(self, host, port, timeout=None, local_address=None, socket_options=None):
+        seen.append((host, port))
+        raise notifier.httpcore.ConnectError("blocked in test")
+
+    monkeypatch.setattr(notifier.httpcore.SyncBackend, "connect_tcp", fake_connect)
+    monkeypatch.setattr(notifier.time, "sleep", lambda s: None)
+    assert notifier.notify_review_needed(episode_id=1) is False
+    assert seen and all(entry == ("::1", 8080) for entry in seen)
+
+
+def test_resolver_thread_start_failure_returns_slot(notifier, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(notifier, "_RESOLVER_SLOTS", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(notifier, "API_BASE", "http://start-fail.invalid:80")
+    monkeypatch.setattr(notifier.time, "sleep", lambda s: None)
+    original_start = threading.Thread.start
+
+    def failing_start(self):
+        if self.name == "telegram-resolve":
+            raise RuntimeError("can't start new thread")
+        return original_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", failing_start)
+    assert notifier.notify_review_needed(episode_id=1) is False
+    monkeypatch.setattr(threading.Thread, "start", original_start)
+    # 枠が戻っているので、次の通知で名前解決に進める
+    assert notifier._RESOLVER_SLOTS.acquire(blocking=False)
+    notifier._RESOLVER_SLOTS.release()
+
+
 def test_resolver_slots_exhausted_still_honors_deadline(notifier, monkeypatch):
     import socket
     import threading

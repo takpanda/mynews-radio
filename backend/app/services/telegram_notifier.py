@@ -156,7 +156,11 @@ def _resolve_with_deadline(host: str, port: int, deadline: float) -> list[str]:
         raise httpcore.ConnectTimeout("no resolver slot before attempt deadline")
     remaining = max(deadline - time.monotonic(), 0.0)
     worker = threading.Thread(target=run, name="telegram-resolve", daemon=True)
-    worker.start()
+    try:
+        worker.start()
+    except BaseException:
+        _RESOLVER_SLOTS.release()  # 起動に失敗したワーカーの finally は走らない
+        raise httpcore.ConnectError("could not start resolver thread") from None
     worker.join(remaining)
     if worker.is_alive():
         raise httpcore.ConnectTimeout("name resolution exceeded attempt deadline")
@@ -283,13 +287,17 @@ def _http_post(endpoint: str, *, json: dict, budget: float) -> httpx.Response:
     }
     proxy = _env_proxy_for(endpoint)
     if proxy:
-        proxy_parts = urlsplit(proxy)
-        proxy_origin = f"{proxy_parts.scheme or 'http'}://{proxy_parts.hostname}"
-        if proxy_parts.port:
-            proxy_origin += f":{proxy_parts.port}"
+        proxy_url = httpx.URL(proxy)
+        # 構造化された入力で渡す（IPv6 リテラルの括弧の再組み立てを避ける）
+        proxy_origin = httpcore.URL(
+            scheme=proxy_url.scheme.encode(),
+            host=proxy_url.host.encode(),
+            port=proxy_url.port,
+            target=b"/",
+        )
         proxy_auth = (
-            (unquote(proxy_parts.username), unquote(proxy_parts.password or ""))
-            if proxy_parts.username
+            (unquote(proxy_url.username), unquote(proxy_url.password))
+            if proxy_url.username
             else None
         )
         pool_factory = lambda: httpcore.HTTPProxy(  # noqa: E731
