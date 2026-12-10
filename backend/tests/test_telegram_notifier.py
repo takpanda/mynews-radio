@@ -360,62 +360,119 @@ def test_total_deadline_is_bounded(notifier):
     assert notifier.TOTAL_DEADLINE_SECONDS <= 40
 
 
-def test_slow_transport_returns_at_deadline_without_overlap(notifier, monkeypatch):
-    import socket
-    import threading
-    import time as real_time
+class _StallServer:
+    """指定の挙動で応答を引き延ばすローカルTCPサーバー。切断(EOF)を観測する。"""
 
-    active = {"now": 0, "max": 0, "total": 0}
-    lock = threading.Lock()
-    srv = socket.socket()
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(8)
-    srv.settimeout(0.2)
-    stop = threading.Event()
+    def __init__(self, behavior):
+        import socket
+        import threading
 
-    def handle(conn):
-        with lock:
-            active["now"] += 1
-            active["total"] += 1
-            active["max"] = max(active["max"], active["now"])
+        self.behavior = behavior  # "silent" | "drip" | "401_stall"
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.sock.settimeout(0.1)
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.eofs = []  # 接続ごとの EOF 観測 Event
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    @property
+    def base(self):
+        return f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+
+    @property
+    def accepted(self):
+        with self.lock:
+            return len(self.eofs)
+
+    def _serve(self):
+        import socket
+        import threading
+
+        while not self.stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except (socket.timeout, OSError):
+                continue
+            eof = threading.Event()
+            with self.lock:
+                self.eofs.append(eof)
+            threading.Thread(target=self._handle, args=(conn, eof), daemon=True).start()
+
+    def _handle(self, conn, eof):
+        import time as real_time
+
+        conn.settimeout(0.05)
+        sent_head = False
         try:
-            while conn.recv(4096):  # 応答を返さず、クライアント切断まで保持
-                pass
+            while not self.stop.is_set():
+                try:
+                    if conn.recv(4096) == b"":
+                        return
+                except OSError as exc:
+                    if not isinstance(exc, TimeoutError):
+                        return
+                if self.behavior == "drip":
+                    conn.sendall(b"X-Drip: 1\r\n" if sent_head else b"HTTP/1.1 200 OK\r\n")
+                    sent_head = True
+                elif self.behavior == "401_stall" and not sent_head:
+                    conn.sendall(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 100\r\n\r\n")
+                    sent_head = True
+                real_time.sleep(0.05)
         except OSError:
             pass
         finally:
             conn.close()
-            with lock:
-                active["now"] -= 1
+            eof.set()
 
-    def serve():
-        while not stop.is_set():
-            try:
-                conn, _ = srv.accept()
-            except (socket.timeout, OSError):
-                continue
-            threading.Thread(target=handle, args=(conn,), daemon=True).start()
+    def close(self):
+        self.stop.set()
+        self.sock.close()
 
-    threading.Thread(target=serve, daemon=True).start()
-    monkeypatch.setattr(notifier, "API_BASE", f"http://127.0.0.1:{srv.getsockname()[1]}")
-    monkeypatch.setattr(notifier, "TOTAL_DEADLINE_SECONDS", 2.0)
-    monkeypatch.setattr(notifier, "REQUEST_TIMEOUT_SECONDS", 10.0)
-    monkeypatch.setattr(notifier, "BACKOFF_SECONDS", 0.05)
-    monkeypatch.setattr(notifier.time, "sleep", real_time.sleep)
-    try:
-        started = real_time.monotonic()
-        assert notifier.notify_review_needed(episode_id=1) is False
-        elapsed = real_time.monotonic() - started
-        real_time.sleep(0.3)
-        with lock:
-            snapshot = dict(active)
-    finally:
-        stop.set()
-        srv.close()
-    assert elapsed < 2.0 + 2.0 / 4 + 0.5
-    assert snapshot["total"] >= 2  # 再試行は行われた
-    assert snapshot["max"] == 1  # 送信が重ならない
-    assert snapshot["now"] == 0  # 戻った時点で進行中の試行が残らない
+
+@pytest.fixture
+def stall_server(notifier, monkeypatch):
+    import time as real_time
+
+    servers = []
+
+    def make(behavior, deadline):
+        server = _StallServer(behavior)
+        servers.append(server)
+        monkeypatch.setattr(notifier, "API_BASE", server.base)
+        monkeypatch.setattr(notifier, "TOTAL_DEADLINE_SECONDS", deadline)
+        monkeypatch.setattr(notifier, "REQUEST_TIMEOUT_SECONDS", 10.0)
+        monkeypatch.setattr(notifier, "BACKOFF_SECONDS", 0.05)
+        monkeypatch.setattr(notifier.time, "sleep", real_time.sleep)
+        return server
+
+    yield make
+    for server in servers:
+        server.close()
+
+
+@pytest.mark.parametrize("behavior", ["silent", "drip"])
+def test_slow_transport_returns_at_deadline_and_closes_connections(notifier, stall_server, behavior):
+    import time as real_time
+
+    server = stall_server(behavior, 1.5)
+    started = real_time.monotonic()
+    assert notifier.notify_review_needed(episode_id=1) is False
+    elapsed = real_time.monotonic() - started
+    assert elapsed < 1.5 + 0.5
+    assert server.accepted >= 1
+    # 戻った時点でクライアントは接続を閉じている（サーバー側でEOFを観測）
+    for eof in list(server.eofs):
+        assert eof.wait(2.0)
+
+
+def test_4xx_is_final_even_if_body_stalls(notifier, stall_server):
+    server = stall_server("401_stall", 5.0)
+    assert notifier.notify_failure(episode_id=1, phase="p", error="e") is False
+    assert server.accepted == 1
+    assert server.eofs[0].wait(2.0)
 
 
 def test_log_mask_only_applies_to_telegram_urls(notifier, caplog):

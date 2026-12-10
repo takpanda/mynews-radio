@@ -10,6 +10,7 @@ import re
 import time
 from typing import Any
 
+import httpcore
 import httpx
 
 from app.config import get_settings
@@ -17,11 +18,10 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 
 _MAX_ERROR_LENGTH = 240
-# 有限リトライ設定。HTTP I/O とバックオフを含む実時間の期限
-# TOTAL_DEADLINE_SECONDS を超えたら、送信処理から制御を返す。
-# 1試行の予算を B とすると、接続/書込/読取の各timeoutを B/4 にし、本文の受信も
-# 試行期限で打ち切るため、超過は最大 B/4（≦2.5s）。35 + 2.5 で約40秒に収まる。
-TOTAL_DEADLINE_SECONDS = 35.0
+# 有限リトライ設定。HTTP I/O（接続・TLS・ヘッダー・本文）とバックオフを含む実時間の期限。
+# 各ソケット操作の timeout を残り時間で切り詰めるため、期限を超えて待たない
+# （DNS 解決のみ OS 依存で中断できない）。
+TOTAL_DEADLINE_SECONDS = 40.0
 API_BASE = "https://api.telegram.org"
 _MAX_RESPONSE_BYTES = 65536
 MAX_ATTEMPTS = 3
@@ -82,23 +82,82 @@ def _retry_after_seconds(response: httpx.Response | None) -> float | None:
         return None
 
 
-def _http_post(endpoint: str, *, json: dict, budget: float) -> httpx.Response:
-    """1試行を budget 秒以内に同期で完了（または例外で終了）させる。
+class _DeadlineStream(httpcore.NetworkStream):
+    """各ソケット操作の timeout を、試行期限までの残り時間で切り詰める。"""
 
-    接続・書込・読取の各timeoutを budget/4 にし、本文受信も試行期限で打ち切る。
+    def __init__(self, inner: httpcore.NetworkStream, deadline: float) -> None:
+        self._inner = inner
+        self._deadline = deadline
+
+    def _remaining(self, timeout: float | None, exc: type[Exception]) -> float:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise exc("attempt deadline exceeded")
+        return remaining if timeout is None else min(timeout, remaining)
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._inner.read(max_bytes, self._remaining(timeout, httpcore.ReadTimeout))
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._inner.write(buffer, self._remaining(timeout, httpcore.WriteTimeout))
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        inner = self._inner.start_tls(
+            ssl_context, server_hostname, self._remaining(timeout, httpcore.ConnectTimeout)
+        )
+        return _DeadlineStream(inner, self._deadline)
+
+    def get_extra_info(self, info: str):
+        return self._inner.get_extra_info(info)
+
+
+class _DeadlineBackend(httpcore.NetworkBackend):
+    def __init__(self, deadline: float) -> None:
+        self._inner = httpcore.SyncBackend()
+        self._deadline = deadline
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise httpcore.ConnectTimeout("attempt deadline exceeded")
+        timeout = remaining if timeout is None else min(timeout, remaining)
+        stream = self._inner.connect_tcp(host, port, timeout, local_address, socket_options)
+        return _DeadlineStream(stream, self._deadline)
+
+    def sleep(self, seconds: float) -> None:
+        self._inner.sleep(seconds)
+
+
+def _http_post(endpoint: str, *, json: dict, budget: float) -> httpx.Response:
+    """1試行を budget 秒（接続〜ヘッダー〜本文）以内に同期で完了させる。
+
     スレッドは使わず、戻った時点で接続は閉じており、進行中の送信は残らない。
+    ステータスはヘッダー受信時点で確定し、本文は 429（retry_after 用）だけ
+    期限とサイズ上限付きで読む。本文が読めなくてもステータス判定は覆さない。
     """
-    attempt_end = time.monotonic() + budget
-    with httpx.Client(timeout=httpx.Timeout(budget / 4)) as client:
+    deadline = time.monotonic() + budget
+    transport = httpx.HTTPTransport()
+    transport._pool = httpcore.ConnectionPool(  # network_backend は httpcore の公開引数
+        ssl_context=httpx.create_ssl_context(),
+        network_backend=_DeadlineBackend(deadline),
+        max_connections=1,
+    )
+    with httpx.Client(transport=transport, timeout=httpx.Timeout(budget)) as client:
         with client.stream("POST", endpoint, json=json) as response:
             body = b""
-            for chunk in response.iter_bytes():
-                body += chunk
-                if time.monotonic() > attempt_end or len(body) > _MAX_RESPONSE_BYTES:
-                    raise httpx.ReadTimeout("attempt deadline exceeded")
-            return httpx.Response(
-                response.status_code, content=body, request=response.request
-            )
+            if response.status_code == 429:
+                try:
+                    for chunk in response.iter_bytes():
+                        body += chunk
+                        if len(body) > _MAX_RESPONSE_BYTES:
+                            body = b""
+                            break
+                except httpx.TransportError:
+                    body = b""
+            return httpx.Response(response.status_code, content=body, request=response.request)
 
 
 def _send_message(text: str, kind: str = "unknown") -> bool:
