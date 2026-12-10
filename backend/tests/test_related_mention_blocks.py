@@ -1,5 +1,7 @@
 """A→B→A (transition無しの関連記事言及) を主記事Aの1 newsブロックとして扱う。"""
 
+import pytest
+
 from app.batch.final_validation import article_recurrence_issues
 from app.batch.script_structure import merge_related_mention_blocks, normalize_discussion_layout
 from app.batch.script_validator import ScriptValidator
@@ -178,3 +180,62 @@ def test_missing_id_between_same_article_fragments_is_one_unmerged_block():
     # related mention inside B's block and also its own block, so A is.
     assert [f["article_ids"] for f in found] == [[1]]
     assert _line_count_codes(lines) == []  # 4 + 4 lines
+
+
+# --- BEE-699: 2〜3行の短い news ブロックは warning ---
+
+def _line_count_findings(lines, profile=RADIO_TWO_PERSON):
+    return [f for f in ScriptValidator(profile).validate_structure(lines)
+            if f["code"] == "SEGMENT_LINE_COUNT"]
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_short_news_block_is_warning(count):
+    lines = _script([("news", 6, 1), ("news", count, 2)], discussion_id=2)
+    findings = _line_count_findings(lines)
+    assert [f["severity"] for f in findings] == ["warning"]
+
+
+@pytest.mark.parametrize("count", [1, 9])
+def test_news_block_outside_warning_range_stays_error(count):
+    lines = _script([("news", 6, 1), ("news", count, 2)], discussion_id=2)
+    assert [f["severity"] for f in _line_count_findings(lines)] == ["error"]
+
+
+def test_short_non_news_segment_stays_error():
+    lines = _rows("intro", 4) + _rows("news", 6, 1) + _rows("discussion", 7, 1) + _rows("outro", 2)
+    findings = _line_count_findings(lines)
+    assert [f["severity"] for f in findings] == ["error"]
+
+
+def _final_validation_findings(news_count):
+    """final_validation の LINT 経路 + 構造経路の行数判定だけを取り出す。"""
+    from unittest.mock import patch
+
+    from app.batch import final_validation
+
+    lines = _script([("news", 6, 1), ("news", news_count, 2)], discussion_id=2)
+    validator = ScriptValidator(RADIO_TWO_PERSON)
+    lint = [m for m in validator.lint_messages(lines) if "ブロックが" in m]
+    with patch.object(final_validation, "lint_script", return_value=lint):
+        result = final_validation.validate_final_script(
+            lines, expected_discussion_article_id=2, program_profile=RADIO_TWO_PERSON,
+        )
+
+    def pick(items):
+        return [f for f in items
+                if f["code"] == "SEGMENT_LINE_COUNT" or "ブロックが" in f["message"]]
+
+    return pick(result["critical_issues"]), pick(result["warnings"])
+
+
+def test_ep677_short_news_block_is_warning_in_final_validation():
+    # ep677: 最後の news ブロックが2行。LINT/SEGMENT_LINE_COUNT どちらも critical に出ない
+    critical, warnings = _final_validation_findings(2)
+    assert critical == []
+    assert warnings  # 記録として残る
+
+
+def test_one_line_news_block_is_critical_in_final_validation():
+    critical, _ = _final_validation_findings(1)
+    assert {f["code"] for f in critical} == {"LINT", "SEGMENT_LINE_COUNT"}
