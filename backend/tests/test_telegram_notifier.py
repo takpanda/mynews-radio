@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
+import httpx
 import pytest
 
 
@@ -269,3 +270,120 @@ def test_orchestrate_failure_keeps_failed_when_notification_raises(monkeypatch, 
     episode = EpisodeService().get_episode_list()[0]
     assert failure.call_count == 1
     assert episode["status"] == "failed"
+
+
+# ---------------------------------------------------------------------------
+# retry / backoff
+# ---------------------------------------------------------------------------
+
+TOKEN = "123456:SECRET-token-value-not-logged"
+CHAT_ID = "-100987654321"
+
+
+@pytest.fixture
+def notifier(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", CHAT_ID)
+    from app.config import get_settings
+    get_settings.cache_clear()
+    from app.services import telegram_notifier
+
+    sleeps = []
+    monkeypatch.setattr(telegram_notifier.time, "sleep", sleeps.append)
+    return telegram_notifier
+
+
+def _resp(status, body=None):
+    request = httpx.Request("POST", "https://api.telegram.org/botX/sendMessage")
+    return httpx.Response(status, json=body or {"ok": status == 200, "description": "BODY-SECRET"}, request=request)
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        _resp(500),
+        _resp(503),
+        _resp(429, {"ok": False, "parameters": {"retry_after": 1}}),
+        httpx.ReadTimeout("timeout"),
+        httpx.ConnectError("conn"),
+    ],
+)
+def test_retry_then_success(notifier, first):
+    with patch.object(notifier.httpx, "post", side_effect=[first, _resp(200)]) as post:
+        assert notifier.notify_review_needed(episode_id=1) is True
+    assert post.call_count == 2
+
+
+def test_all_attempts_transient_failure_returns_false(notifier, caplog):
+    with patch.object(notifier.httpx, "post", side_effect=[_resp(500)] * 10) as post:
+        with caplog.at_level("WARNING"):
+            assert notifier.notify_review_needed(episode_id=1) is False
+    assert post.call_count == notifier.MAX_ATTEMPTS
+    final = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Telegram notification failed (")]
+    assert len(final) == 1
+    assert "kind=review_needed" in final[0]
+    assert f"attempts={notifier.MAX_ATTEMPTS}" in final[0]
+    assert "HTTP 500" in final[0]
+
+
+def test_exponential_backoff_waits(notifier, monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(notifier.time, "sleep", sleeps.append)
+    with patch.object(notifier.httpx, "post", side_effect=httpx.ConnectError("x")):
+        assert notifier.notify_success(title="t", episode_id=1, seq=1) is False
+    assert sleeps == [notifier.BACKOFF_SECONDS, notifier.BACKOFF_SECONDS * 2]
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404])
+def test_client_errors_are_not_retried(notifier, status, caplog):
+    with patch.object(notifier.httpx, "post", return_value=_resp(status)) as post:
+        with caplog.at_level("WARNING"):
+            assert notifier.notify_failure(episode_id=1, phase="p", error="e") is False
+    assert post.call_count == 1
+    assert "kind=failure" in caplog.text and "attempts=1" in caplog.text
+
+
+def test_429_retry_after_is_used_and_capped(notifier, monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(notifier.time, "sleep", sleeps.append)
+    responses = [
+        _resp(429, {"ok": False, "parameters": {"retry_after": 2}}),
+        _resp(429, {"ok": False, "parameters": {"retry_after": 999}}),
+        _resp(200),
+    ]
+    with patch.object(notifier.httpx, "post", side_effect=responses):
+        assert notifier.notify_review_needed(episode_id=1) is True
+    assert sleeps == [2.0, notifier.RETRY_AFTER_MAX_SECONDS]
+
+
+def test_worst_case_duration_within_40_seconds(notifier):
+    worst = notifier.REQUEST_TIMEOUT_SECONDS * notifier.MAX_ATTEMPTS + notifier.RETRY_AFTER_MAX_SECONDS * (
+        notifier.MAX_ATTEMPTS - 1
+    )
+    assert worst <= 40
+
+
+def test_unconfigured_sender_skips_without_request(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "")
+    from app.config import get_settings
+    get_settings.cache_clear()
+    from app.services import telegram_notifier
+
+    with patch.object(telegram_notifier.httpx, "post") as post:
+        assert telegram_notifier.notify_review_needed(episode_id=1) is False
+    post.assert_not_called()
+
+
+def test_logs_never_contain_secrets(notifier, caplog):
+    errors = [
+        httpx.ConnectError(f"failed https://api.telegram.org/bot{TOKEN}/sendMessage chat {CHAT_ID}"),
+        _resp(500),
+        _resp(429, {"ok": False, "description": "BODY-SECRET", "parameters": {"retry_after": 1}}),
+    ]
+    with patch.object(notifier.httpx, "post", side_effect=errors):
+        with caplog.at_level("DEBUG"):
+            assert notifier.notify_review_needed(episode_id=1) is False
+    assert caplog.records
+    for secret in (TOKEN, "SECRET-token-value", CHAT_ID, "BODY-SECRET"):
+        assert secret not in caplog.text
