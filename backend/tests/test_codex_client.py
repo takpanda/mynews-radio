@@ -145,6 +145,19 @@ def test_codex_tokens_are_redacted_from_persistent_log_text(monkeypatch):
     assert "refresh-secret" not in text
 
 
+def test_sglang_api_key_is_redacted_from_persistent_log_text(monkeypatch):
+    monkeypatch.setenv("SGLANG_API_KEY", "synthetic-sglang-key")
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        text = sanitize_llm_text("reasoning: synthetic-sglang-key")
+    finally:
+        get_settings.cache_clear()
+
+    assert "synthetic-sglang-key" not in text
+
+
 def test_rotated_store_tokens_are_redacted_from_persistent_log_text(tmp_path, monkeypatch):
     store_path = tmp_path / "codex_tokens.json"
     CodexTokenStore(str(store_path)).load_or_initialize("rotated-access", "rotated-refresh")

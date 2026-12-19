@@ -294,12 +294,12 @@ def test_codex_discovery_without_access_token_is_unavailable_and_skips_request(m
     }
 
 
-def _sglang_settings(monkeypatch):
+def _sglang_settings(monkeypatch, model="muse-glimmer"):
     from app.config import Settings
     s = Settings(
         _env_file=None,
         sglang_base_url="http://sglang.internal:8888",
-        sglang_model="muse-glimmer",
+        sglang_model=model,
         sglang_api_key="sg-key",
     )
     monkeypatch.setattr(llm_provider, "get_settings", lambda: s)
@@ -321,10 +321,8 @@ def test_sglang_settings_defaults_without_env(monkeypatch):
     assert (s.sglang_base_url, s.sglang_model, s.sglang_api_key) == ("http://127.0.0.1:8888", "", "")
 
 
-def test_sglang_discovery_and_validation(monkeypatch):
-    _sglang_settings(monkeypatch)
-    llm_provider.clear_provider_cache()
-
+@pytest.fixture
+def sglang_models_endpoint(monkeypatch):
     def handler(request):
         assert request.url.path == "/v1/models"
         assert request.headers["authorization"] == "Bearer sg-key"
@@ -335,12 +333,27 @@ def test_sglang_discovery_and_validation(monkeypatch):
         llm_provider.httpx, "AsyncClient",
         lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
     )
+    llm_provider.clear_provider_cache()
+    yield
+    llm_provider.clear_provider_cache()
+
+
+def test_sglang_discovery_and_validation(monkeypatch, sglang_models_endpoint):
+    _sglang_settings(monkeypatch)
     result = asyncio.run(llm_provider.discover_providers())
     item = next(p for p in result["providers"] if p["provider"] == "sglang")
     assert item["models"] == ["muse-glimmer"]
     assert item["available"] is True
 
     llm_provider.clear_provider_cache()
+    assert llm_provider.validate_provider_model("sglang", "muse-glimmer").model == "muse-glimmer"
+    llm_provider.clear_provider_cache()
+    with pytest.raises(ValueError, match="not available"):
+        llm_provider.validate_provider_model("sglang", "unknown-model")
+
+
+def test_sglang_discovered_model_is_selectable_without_configured_default(monkeypatch, sglang_models_endpoint):
+    _sglang_settings(monkeypatch, model="")
     assert llm_provider.validate_provider_model("sglang", "muse-glimmer").model == "muse-glimmer"
     llm_provider.clear_provider_cache()
     with pytest.raises(ValueError, match="not available"):
