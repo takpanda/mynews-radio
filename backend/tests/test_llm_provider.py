@@ -2,6 +2,7 @@ import asyncio
 import time
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 
 from app.services import llm_provider
@@ -291,3 +292,54 @@ def test_codex_discovery_without_access_token_is_unavailable_and_skips_request(m
     assert result == {
         "provider": "codex", "models": ["gpt-6.1-sol"], "available": False, "error_code": "connection_failed",
     }
+
+
+def _sglang_settings(monkeypatch):
+    s = MagicMock()
+    s.ollama_base_url, s.ollama_model = "http://ollama.internal:11434", "o"
+    s.lm_studio_base_url, s.lm_studio_model, s.lm_studio_api_key = "http://lm.internal:1234", "", ""
+    s.vllm_base_url, s.vllm_model, s.vllm_api_key = "http://vllm.internal:8000", "", ""
+    s.sglang_base_url, s.sglang_model, s.sglang_api_key = "http://sglang.internal:8888", "muse-glimmer", "sg-key"
+    monkeypatch.setattr(llm_provider, "get_settings", lambda: s)
+
+
+def test_sglang_provider_config_is_non_native_openai_compatible(monkeypatch):
+    _sglang_settings(monkeypatch)
+    assert "sglang" in llm_provider.PROVIDERS
+    config = llm_provider.provider_configs()["sglang"]
+    assert config == ProviderConfig("sglang", "http://sglang.internal:8888", "muse-glimmer", False, "sg-key")
+    assert config.native is False
+
+
+def test_sglang_settings_defaults_without_env(monkeypatch):
+    from app.config import Settings
+    for key in ("SGLANG_BASE_URL", "SGLANG_MODEL", "SGLANG_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    s = Settings(_env_file=None)
+    assert (s.sglang_base_url, s.sglang_model, s.sglang_api_key) == ("http://127.0.0.1:8888", "", "")
+
+
+def test_sglang_discovery_and_validation(monkeypatch):
+    _sglang_settings(monkeypatch)
+    llm_provider.clear_provider_cache()
+
+    def handler(request):
+        assert request.url.path == "/v1/models"
+        assert request.headers["authorization"] == "Bearer sg-key"
+        return httpx.Response(200, json={"data": [{"id": "muse-glimmer"}]})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        llm_provider.httpx, "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+    result = asyncio.run(llm_provider.discover_providers())
+    item = next(p for p in result["providers"] if p["provider"] == "sglang")
+    assert item["models"] == ["muse-glimmer"]
+    assert item["available"] is True
+
+    llm_provider.clear_provider_cache()
+    assert llm_provider.validate_provider_model("sglang", "muse-glimmer").model == "muse-glimmer"
+    llm_provider.clear_provider_cache()
+    with pytest.raises(ValueError, match="not available"):
+        llm_provider.validate_provider_model("sglang", "unknown-model")
