@@ -16,7 +16,7 @@ import httpx
 from app.config import get_settings
 from app.services.codex_client import CodexClient
 
-PROVIDERS = ("ollama", "lm_studio", "vllm", "codex")
+PROVIDERS = ("ollama", "lm_studio", "vllm", "sglang", "codex")
 
 
 @dataclass(frozen=True)
@@ -168,6 +168,7 @@ def provider_configs() -> dict[str, ProviderConfig]:
         "ollama": ProviderConfig("ollama", s.ollama_base_url, s.ollama_model, True),
         "lm_studio": ProviderConfig("lm_studio", s.lm_studio_base_url, s.lm_studio_model, False, s.lm_studio_api_key),
         "vllm": ProviderConfig("vllm", s.vllm_base_url, s.vllm_model, False, s.vllm_api_key),
+        "sglang": ProviderConfig("sglang", s.sglang_base_url, s.sglang_model, False, s.sglang_api_key),
         "codex": ProviderConfig(
             "codex",
             s.codex_base_url,
