@@ -295,11 +295,13 @@ def test_codex_discovery_without_access_token_is_unavailable_and_skips_request(m
 
 
 def _sglang_settings(monkeypatch):
-    s = MagicMock()
-    s.ollama_base_url, s.ollama_model = "http://ollama.internal:11434", "o"
-    s.lm_studio_base_url, s.lm_studio_model, s.lm_studio_api_key = "http://lm.internal:1234", "", ""
-    s.vllm_base_url, s.vllm_model, s.vllm_api_key = "http://vllm.internal:8000", "", ""
-    s.sglang_base_url, s.sglang_model, s.sglang_api_key = "http://sglang.internal:8888", "muse-glimmer", "sg-key"
+    from app.config import Settings
+    s = Settings(
+        _env_file=None,
+        sglang_base_url="http://sglang.internal:8888",
+        sglang_model="muse-glimmer",
+        sglang_api_key="sg-key",
+    )
     monkeypatch.setattr(llm_provider, "get_settings", lambda: s)
 
 
