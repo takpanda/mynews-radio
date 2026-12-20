@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.local.drama3-tts</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/tak/poc-drama3/mlx-audio-venv/bin/uvicorn</string>
+        <string>drama3_server:app</string>
+        <string>--host</string>
+        <string>0.0.0.0</string>
+        <string>--port</string>
+        <string>8899</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/tak/poc-drama3</string>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <key>StandardOutPath</key>
+    <string>/Users/tak/poc-drama3/drama3-server.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>/Users/tak/poc-drama3/drama3-server.err.log</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/Users/tak/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+</dict>
+</plist>
