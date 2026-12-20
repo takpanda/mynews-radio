@@ -12,6 +12,12 @@ export interface VoiceSettings {
 }
 
 export type VoiceEngineKey = 'aivispeech' | 'voicevox' | 'fishs2pro'
+/** 生成時に選択できるTTSエンジン（ボイス設定の VoiceEngineKey とは別。drama3 は保存ボイス設定を持たない）。 */
+export type GenerationTtsEngine = 'voicevox' | 'aivispeech' | 'fishs2pro' | 'drama3'
+/** 生成時の既定エンジン（バックエンドの default_tts_engine と揃える）。 */
+export const DEFAULT_TTS_ENGINE: GenerationTtsEngine = 'drama3'
+/** 無効化エンジンが選ばれた場合の送信直前フォールバック先。 */
+export const FALLBACK_TTS_ENGINE: GenerationTtsEngine = DEFAULT_TTS_ENGINE
 export type VoiceGender = 'male' | 'female'
 
 export interface VoiceOption {
@@ -44,7 +50,7 @@ export const VOICE_ENGINES: { key: VoiceEngineKey; label: string }[] = [
  * 再有効化する場合はここから外す。UI・型・保存値は残したまま選択のみ止める。
  */
 export const DISABLED_TTS_ENGINES: VoiceEngineKey[] = ['aivispeech', 'voicevox']
-export const DISABLED_TTS_ENGINE_MESSAGE = '現在は Fish S2 Pro のみ利用できます'
+export const DISABLED_TTS_ENGINE_MESSAGE = '現在は Drama 3 / Fish S2 Pro のみ利用できます'
 
 export const VOICE_FIELD_MAP: Record<VoiceEngineKey, Record<VoiceGender, keyof VoiceSettings>> = {
   aivispeech: { male: 'aivispeech_speaker_male', female: 'aivispeech_speaker_female' },
@@ -53,6 +59,6 @@ export const VOICE_FIELD_MAP: Record<VoiceEngineKey, Record<VoiceGender, keyof V
 }
 
 /** 指定エンジンが無効化されているか。定数が欠落していても落ちないよう防御的に判定する。 */
-export function isTtsDisabled(engine: VoiceEngineKey): boolean {
-  return Array.isArray(DISABLED_TTS_ENGINES) && DISABLED_TTS_ENGINES.includes(engine)
+export function isTtsDisabled(engine: GenerationTtsEngine): boolean {
+  return Array.isArray(DISABLED_TTS_ENGINES) && (DISABLED_TTS_ENGINES as GenerationTtsEngine[]).includes(engine)
 }
