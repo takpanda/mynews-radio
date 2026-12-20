@@ -144,6 +144,7 @@ describe('EpisodeDetailShell mcDisplayName 表示', () => {
         articles={[]}
         episodeItems={[]}
         summary={null}
+        isAuthenticated
       />
     )
     const label = screen.getByText('MC: 秋元優里')
@@ -161,6 +162,7 @@ describe('EpisodeDetailShell mcDisplayName 表示', () => {
         articles={[]}
         episodeItems={[]}
         summary={null}
+        isAuthenticated
       />
     )
     expect(screen.queryByLabelText(/^MC:/)).not.toBeInTheDocument()
@@ -178,6 +180,7 @@ describe('EpisodeDetailShell mcDisplayName 表示', () => {
         articles={[]}
         episodeItems={[]}
         summary={null}
+        isAuthenticated
       />
     )
     const commentaryBadge = screen.getByText('解説')
@@ -458,6 +461,7 @@ describe('EpisodeDetailShell MCアバター表示', () => {
         articles={[]}
         episodeItems={[]}
         summary={null}
+        isAuthenticated
       />
     )
 
@@ -507,6 +511,7 @@ describe('EpisodeDetailShell MCアバター表示', () => {
         articles={[]}
         episodeItems={[]}
         summary={null}
+        isAuthenticated
       />
     )
     const { rerender } = render(ui('/old.webp'))
@@ -514,5 +519,35 @@ describe('EpisodeDetailShell MCアバター表示', () => {
     expect(screen.queryByAltText('田村')).not.toBeInTheDocument()
     rerender(ui('/new.webp'))
     expect(screen.getByAltText('田村')).toHaveAttribute('src', '/new.webp')
+  })
+})
+
+describe('EpisodeDetailShell MC表示のログイン制御', () => {
+  const mcCast = [{ key: 'male', mc_id: 'radio_male', name: '田村', role: 'male', photo_url: '/p.webp' }]
+  const renderShell = (isAuthenticated?: boolean) =>
+    render(
+      <EpisodeDetailShell
+        episode={createEpisode({ mcDisplayName: '秋元優里', mcCast, llmModel: 'qwen3:8b' })}
+        script={null}
+        articles={[]}
+        episodeItems={[]}
+        summary={null}
+        {...(isAuthenticated === undefined ? {} : { isAuthenticated })}
+      />
+    )
+
+  it.each([undefined, false])('isAuthenticated が %p の場合はMCバッジとアバターを表示せず、LLMモデルは表示する', (v) => {
+    renderShell(v)
+    expect(screen.queryByText('MC: 秋元優里')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/^MC:/)).not.toBeInTheDocument()
+    expect(screen.queryByAltText('田村')).not.toBeInTheDocument()
+    expect(screen.getByText('qwen3:8b')).toBeInTheDocument()
+  })
+
+  it('isAuthenticated が true の場合はMCバッジとアバターを表示する', () => {
+    renderShell(true)
+    expect(screen.getByText('MC: 秋元優里')).toBeInTheDocument()
+    expect(screen.getByAltText('田村')).toBeInTheDocument()
+    expect(screen.getByText('qwen3:8b')).toBeInTheDocument()
   })
 })
