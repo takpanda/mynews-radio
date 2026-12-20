@@ -8,7 +8,7 @@
 2. **要約生成** — Ollama（ローカル LLM）で各記事を日本語要約
 3. **スクリプト生成** — 要約をもとにラジオ番組スクリプト（男女2人のトーク形式）を生成
 4. **脚本レビュー** — 4 監督（天才・新人・心配性・楽観的）による LLM レビューで脚本改訂
-5. **音声合成** — 定期生成は Fish S2 Pro（既定）、手動生成は AivisSpeech（既定）/ VOICEVOX / Irodori-TTS でスクリプトを WAV に変換
+5. **音声合成** — Drama 3（既定）/ Fish S2 Pro で（定期・手動生成とも）スクリプトを WAV に変換
 6. **エピソード組み立て** — ジングル付きで WAV を結合し `episode.mp3` を生成
 
 バッチは毎朝6時（デフォルト）に自動実行されます。Web フロントから手動実行も可能です。
@@ -20,7 +20,7 @@
 | バックエンド | Python 3.11 / FastAPI / SQLite |
 | フロントエンド | Next.js 14 / React 18 / Tailwind CSS |
 | LLM | Ollama（例: qwen3.6:35b） |
-| 音声合成 | Fish S2 Pro（定期生成の既定）/ AivisSpeech（手動生成の既定）/ VOICEVOX / Irodori-TTS |
+| 音声合成 | Drama 3（既定）/ Fish S2 Pro / VOICEVOX / AivisSpeech（後二者は現在無効） |
 | 音声結合 | ffmpeg |
 | インフラ | Docker Compose |
 
@@ -246,7 +246,7 @@ BATCH_DATE=2026-11-22 python3 -m app.batch.run_weekly_digest
 
 | 値 | エンジン | 説明 |
 |---|---|---|
-| `drama3` | Drama 3（既定） | Fish S2 Pro サーバーと同形状の API（`:8899`）。ボイス名は Fish S2 Pro と共通 |
+| `drama3` | Drama 3（既定） | Fish S2 Pro サーバーと同形状の API（`:8899`）。ボイス名は Fish S2 Pro と共通。**カテゴリ別の女性MC設定とエピソード詳細の女性MC名表示は Fish S2 Pro 経路のみ対象**（Drama 3 では適用・表示されない） |
 | `fishs2pro` | Fish S2 Pro | 女性MC（森川夕貴クローン）＋男性MCの音声合成 |
 | `aivispeech` | AivisSpeech | 高品質な日本語音声合成 |
 | `voicevox` | VOICEVOX | オープンソース TTS エンジン |

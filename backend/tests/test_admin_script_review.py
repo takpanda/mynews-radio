@@ -1110,3 +1110,43 @@ def test_remaining_job_without_recorded_provider_skips_category_selection(client
     select.assert_not_called()
     assert _saved_categories(episode_id) == []
     assert EpisodeService().get_episode(episode_id)["audio_path"] == "episode.mp3"
+
+
+@pytest.mark.parametrize(
+    "recorded, expected",
+    [
+        ("fishs2pro", "fishs2pro"),
+        ("drama3", "drama3"),
+        (None, "drama3"),        # エンジン未記録の既存回は既定値
+        ("voicevox", "drama3"),  # 無効エンジンは既定値
+    ],
+)
+def test_approved_synthesis_keeps_original_tts_engine(client, recorded, expected):
+    """承認後の合成ジョブが元の生成で選んだTTSエンジンを引き継ぐ。"""
+    from app.api import generate as generate_api
+    from app.db.connection import get_db_connection
+
+    episode_id, _ = _episode_with_script()
+    source = {"content_provider": "codex"}
+    if recorded is not None:
+        source["tts_engine"] = recorded
+    with get_db_connection() as conn:
+        conn.execute(
+            "INSERT INTO generation_jobs(owner_user_id, operation, idempotency_key, input_hash, client_ip_hash, episode_id, payload, status) "
+            "VALUES (-1, 'generate', ?, 'h', 'ip', ?, ?, 'completed')",
+            (f"k-engine-{episode_id}", episode_id, json.dumps(source)),
+        )
+    with patch("app.api.admin_script_review._validate_episode_script", return_value={"can_approve": True, "results": []}), \
+         patch("app.api.admin_script_review.dispatch_job"):
+        response = client.post(f"/admin/episodes/{episode_id}/approve")
+    assert response.status_code == 200
+    with get_db_connection() as conn:
+        job = conn.execute("SELECT * FROM generation_jobs WHERE id=?", (response.json()["job_id"],)).fetchone()
+
+    with patch.object(generate_api, "DEFAULT_EPISODES_DIR", str(Path(__import__("os").environ["EPISODES_DIR"]))), \
+         patch("app.services.episode_category_service.select_episode_categories", return_value=[]), \
+         patch.object(generate_api, "synthesize_episode", return_value=1) as synthesize, \
+         patch.object(generate_api, "build_episode", return_value={"audio_path": "episode.mp3"}), \
+         patch.object(generate_api, "_finalize_synthesis_job"):
+        generate_api.execute_queued_job(job, dispatch=False)
+    assert synthesize.call_args.kwargs["tts_engine"] == expected

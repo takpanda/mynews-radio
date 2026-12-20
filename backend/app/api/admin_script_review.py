@@ -301,6 +301,27 @@ def _original_category_llm(conn, episode_id: int) -> dict:
     return {"unavailable": True}
 
 
+def _original_tts_engine(conn, episode_id: int) -> str | None:
+    """元の生成ジョブで指定された TTS エンジンを返す。未記録・無効値は None（既定値を適用）。"""
+    from app.config import DISABLED_TTS_ENGINES, SUPPORTED_TTS_ENGINES
+
+    row = conn.execute(
+        "SELECT payload FROM generation_jobs WHERE episode_id=? "
+        "AND operation IN ('daily', 'generate', 'commentary') ORDER BY id DESC LIMIT 1",
+        (episode_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        source = json.loads(row["payload"] or "{}")
+    except (TypeError, ValueError):
+        return None
+    engine = source.get("tts_engine") if isinstance(source, dict) else None
+    if isinstance(engine, str) and engine in SUPPORTED_TTS_ENGINES and engine not in DISABLED_TTS_ENGINES:
+        return engine
+    return None
+
+
 @router.post("/admin/episodes/{episode_id}/approve")
 def approve_script(
     episode_id: int,
@@ -329,7 +350,11 @@ def approve_script(
         script_path = _script_path(episode_id)
         script_path.parent.mkdir(parents=True, exist_ok=True)
         script_path.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
-        payload = {"category_llm": _original_category_llm(conn, episode_id)}
+        payload = {
+            "category_llm": _original_category_llm(conn, episode_id),
+            # 承認後の合成でも元の生成で選んだ TTS エンジンを使う（未記録は既定エンジン）。
+            "tts_engine": _original_tts_engine(conn, episode_id),
+        }
         job_id, job_status = _enqueue_episode_job(conn, user_id=user_id, operation="synthesize", episode_id=episode_id, payload=payload)
         conn.execute("UPDATE episodes SET status='synthesizing', phase='synthesize', updated_at=CURRENT_TIMESTAMP WHERE id=?", (episode_id,))
         audit_payload = {"revision": row["revision"]}
