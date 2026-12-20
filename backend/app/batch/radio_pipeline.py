@@ -153,7 +153,7 @@ def _extract_key_points(
 
 logger = logging.getLogger(__name__)
 
-# レビュー待ち→承認後のカテゴリ選定へ content LLM の選択を引き継ぐファイル（エピソードのディレクトリ内）
+# レビュー待ち→承認後のカテゴリ選定・合成へ content LLM と TTS エンジンの選択を引き継ぐファイル（エピソードのディレクトリ内）
 CONTENT_LLM_SELECTION_FILE = "content_llm.json"
 
 DEFAULT_EPISODES_DIR = os.environ.get("EPISODES_DIR", "data/episodes")
@@ -593,6 +593,8 @@ def run_radio_pipeline(
                     {
                         "provider": content_llm.name if content_llm else None,
                         "model": content_llm.model if content_llm else None,
+                        # 承認後の合成でも生成時のTTSエンジンを使うため、同じく期限切れに備えて保存する。
+                        "tts_engine": tts_config["tts_engine"],
                     },
                     f,
                 )

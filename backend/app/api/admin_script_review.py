@@ -305,6 +305,20 @@ def _original_tts_engine(conn, episode_id: int) -> str | None:
     """元の生成ジョブで指定された TTS エンジンを返す。未記録・無効値は None（既定値を適用）。"""
     from app.config import DISABLED_TTS_ENGINES, SUPPORTED_TTS_ENGINES
 
+    def _valid(engine) -> str | None:
+        if isinstance(engine, str) and engine in SUPPORTED_TTS_ENGINES and engine not in DISABLED_TTS_ENGINES:
+            return engine
+        return None
+
+    # 生成ジョブは期限削除され得るため、まずパイプラインがエピソード側へ保存した選択を使う。
+    try:
+        from app.batch.radio_pipeline import CONTENT_LLM_SELECTION_FILE
+
+        saved = json.loads((_script_path(episode_id).parent / CONTENT_LLM_SELECTION_FILE).read_text(encoding="utf-8"))
+        if isinstance(saved, dict) and _valid(saved.get("tts_engine")):
+            return saved["tts_engine"]
+    except (OSError, ValueError):
+        pass
     row = conn.execute(
         "SELECT payload FROM generation_jobs WHERE episode_id=? "
         "AND operation IN ('daily', 'generate', 'commentary') ORDER BY id DESC LIMIT 1",
@@ -316,10 +330,7 @@ def _original_tts_engine(conn, episode_id: int) -> str | None:
         source = json.loads(row["payload"] or "{}")
     except (TypeError, ValueError):
         return None
-    engine = source.get("tts_engine") if isinstance(source, dict) else None
-    if isinstance(engine, str) and engine in SUPPORTED_TTS_ENGINES and engine not in DISABLED_TTS_ENGINES:
-        return engine
-    return None
+    return _valid(source.get("tts_engine")) if isinstance(source, dict) else None
 
 
 @router.post("/admin/episodes/{episode_id}/approve")
