@@ -301,6 +301,38 @@ def _original_category_llm(conn, episode_id: int) -> dict:
     return {"unavailable": True}
 
 
+def _original_tts_engine(conn, episode_id: int) -> str | None:
+    """元の生成ジョブで指定された TTS エンジンを返す。未記録・無効値は None（既定値を適用）。"""
+    from app.config import DISABLED_TTS_ENGINES, SUPPORTED_TTS_ENGINES
+
+    def _valid(engine) -> str | None:
+        if isinstance(engine, str) and engine in SUPPORTED_TTS_ENGINES and engine not in DISABLED_TTS_ENGINES:
+            return engine
+        return None
+
+    # 生成ジョブは期限削除され得るため、まずパイプラインがエピソード側へ保存した選択を使う。
+    try:
+        from app.batch.radio_pipeline import CONTENT_LLM_SELECTION_FILE
+
+        saved = json.loads((_script_path(episode_id).parent / CONTENT_LLM_SELECTION_FILE).read_text(encoding="utf-8"))
+        if isinstance(saved, dict) and _valid(saved.get("tts_engine")):
+            return saved["tts_engine"]
+    except (OSError, ValueError):
+        pass
+    row = conn.execute(
+        "SELECT payload FROM generation_jobs WHERE episode_id=? "
+        "AND operation IN ('daily', 'generate', 'commentary') ORDER BY id DESC LIMIT 1",
+        (episode_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        source = json.loads(row["payload"] or "{}")
+    except (TypeError, ValueError):
+        return None
+    return _valid(source.get("tts_engine")) if isinstance(source, dict) else None
+
+
 @router.post("/admin/episodes/{episode_id}/approve")
 def approve_script(
     episode_id: int,
@@ -329,7 +361,11 @@ def approve_script(
         script_path = _script_path(episode_id)
         script_path.parent.mkdir(parents=True, exist_ok=True)
         script_path.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
-        payload = {"category_llm": _original_category_llm(conn, episode_id)}
+        payload = {
+            "category_llm": _original_category_llm(conn, episode_id),
+            # 承認後の合成でも元の生成で選んだ TTS エンジンを使う（未記録は既定エンジン）。
+            "tts_engine": _original_tts_engine(conn, episode_id),
+        }
         job_id, job_status = _enqueue_episode_job(conn, user_id=user_id, operation="synthesize", episode_id=episode_id, payload=payload)
         conn.execute("UPDATE episodes SET status='synthesizing', phase='synthesize', updated_at=CURRENT_TIMESTAMP WHERE id=?", (episode_id,))
         audit_payload = {"revision": row["revision"]}
@@ -435,7 +471,13 @@ def preview_audio(episode_id: int, idx: int, user_id: Annotated[int, Depends(req
         raise HTTPException(status_code=422, detail="Script line has no speakable text")
     settings = get_settings()
     engine = resolve_default_tts_engine(settings.default_tts_engine)
-    if engine == "fishs2pro":
+    if engine == "drama3":
+        from app.services.drama3_client import Drama3Client
+        from app.services.settings_service import resolve_tts_speakers
+        male, female = resolve_tts_speakers(engine)
+        client = Drama3Client(settings.drama3_base_url, voice_male=male, voice_female=female)
+        speaker = "female" if str(line.get("speaker", "male")).lower() in {"female", "woman", "f"} else "male"
+    elif engine == "fishs2pro":
         from app.services.fishs2pro_client import FishS2ProClient
         from app.services.settings_service import resolve_tts_speakers
         male, female = resolve_tts_speakers(engine)

@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from app.services.ffmpeg_service import combine_wav_files, add_jingles_and_encode
 from app.services import generation_log_service as log_service
-from app.config import get_settings
+from app.config import FISH_FAMILY_TTS_ENGINES, get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +181,7 @@ def build_episode(directory: str, episode_id: int | None = None, generation_job_
     settings = get_settings()
 
     # Fish S2 Pro 経路限定: MC交代/同一MC連続発話の無音を追加する（他経路は従来どおり無音追加なし）
-    is_fishs2pro = script.get("tts_engine") == "fishs2pro"
+    is_fishs2pro = script.get("tts_engine") in FISH_FAMILY_TTS_ENGINES
     silence_before = (
         _compute_fishs2pro_silence_before(script, wav_files) if is_fishs2pro else None
     )

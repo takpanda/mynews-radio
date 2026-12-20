@@ -628,15 +628,17 @@ def test_preview_audio_enforces_admin_per_minute_quota(client):
     with (
         patch("app.services.voicevox_client.VoicevoxClient.synthesize_line", autospec=True) as voicevox_synthesize,
         patch("app.services.fishs2pro_client.FishS2ProClient.synthesize_line", autospec=True) as fish_synthesize,
+        patch("app.services.drama3_client.Drama3Client.synthesize_line", autospec=True) as drama3_synthesize,
     ):
         voicevox_synthesize.side_effect = write_fake_audio
         fish_synthesize.side_effect = write_fake_audio
+        drama3_synthesize.side_effect = write_fake_audio
         allowed = client.post(f"/admin/episodes/{episode_id}/lines/0/preview-audio")
         limited = client.post(f"/admin/episodes/{episode_id}/lines/0/preview-audio")
 
     assert allowed.status_code == 200
     assert limited.status_code == 429
-    assert voicevox_synthesize.call_count + fish_synthesize.call_count == 1
+    assert voicevox_synthesize.call_count + fish_synthesize.call_count + drama3_synthesize.call_count == 1
 
 
 def test_preview_audio_ignores_admin_entries_older_than_one_minute(client):
@@ -658,7 +660,7 @@ def test_preview_audio_ignores_admin_entries_older_than_one_minute(client):
         Path(output_path).write_bytes(b"RIFF-preview")
         return True
 
-    with patch("app.services.fishs2pro_client.FishS2ProClient.synthesize_line", write_fake_audio):
+    with patch("app.services.drama3_client.Drama3Client.synthesize_line", write_fake_audio):
         response = client.post(f"/admin/episodes/{episode_id}/lines/0/preview-audio")
 
     assert response.status_code == 200
@@ -949,10 +951,13 @@ def test_review_route_pipeline_then_approval_saves_categories(client, tmp_path, 
          patch.object(radio_pipeline, "notify_review_needed"), \
          patch.object(radio_pipeline, "select_episode_categories", return_value=[]):
         result = radio_pipeline.run_radio_pipeline(
-            episode_id, episode_date="2099-09-01",
+            episode_id, episode_date="2099-09-01", tts_engine="fishs2pro",
             default_episodes_dir=str(Path(__import__("os").environ["EPISODES_DIR"])),
         )
     assert result == radio_pipeline.PipelineResult.REVIEW_REQUIRED
+    # レビュー待ちに入る時点で、生成時のTTSエンジンがエピソード側へ保存される。
+    saved = json.loads((Path(__import__("os").environ["EPISODES_DIR"]) / str(episode_id) / radio_pipeline.CONTENT_LLM_SELECTION_FILE).read_text(encoding="utf-8"))
+    assert saved["tts_engine"] == "fishs2pro"
     assert service.get_episode(episode_id)["status"] == "awaiting_review"
     assert _saved_categories(episode_id) == []
 
@@ -1108,3 +1113,72 @@ def test_remaining_job_without_recorded_provider_skips_category_selection(client
     select.assert_not_called()
     assert _saved_categories(episode_id) == []
     assert EpisodeService().get_episode(episode_id)["audio_path"] == "episode.mp3"
+
+
+@pytest.mark.parametrize(
+    "recorded, expected",
+    [
+        ("fishs2pro", "fishs2pro"),
+        ("drama3", "drama3"),
+        (None, "drama3"),        # エンジン未記録の既存回は既定値
+        ("voicevox", "drama3"),  # 無効エンジンは既定値
+    ],
+)
+def test_approved_synthesis_keeps_original_tts_engine(client, recorded, expected):
+    """承認後の合成ジョブが元の生成で選んだTTSエンジンを引き継ぐ。"""
+    from app.api import generate as generate_api
+    from app.db.connection import get_db_connection
+
+    episode_id, _ = _episode_with_script()
+    source = {"content_provider": "codex"}
+    if recorded is not None:
+        source["tts_engine"] = recorded
+    with get_db_connection() as conn:
+        conn.execute(
+            "INSERT INTO generation_jobs(owner_user_id, operation, idempotency_key, input_hash, client_ip_hash, episode_id, payload, status) "
+            "VALUES (-1, 'generate', ?, 'h', 'ip', ?, ?, 'completed')",
+            (f"k-engine-{episode_id}", episode_id, json.dumps(source)),
+        )
+    with patch("app.api.admin_script_review._validate_episode_script", return_value={"can_approve": True, "results": []}), \
+         patch("app.api.admin_script_review.dispatch_job"):
+        response = client.post(f"/admin/episodes/{episode_id}/approve")
+    assert response.status_code == 200
+    with get_db_connection() as conn:
+        job = conn.execute("SELECT * FROM generation_jobs WHERE id=?", (response.json()["job_id"],)).fetchone()
+
+    with patch.object(generate_api, "DEFAULT_EPISODES_DIR", str(Path(__import__("os").environ["EPISODES_DIR"]))), \
+         patch("app.services.episode_category_service.select_episode_categories", return_value=[]), \
+         patch.object(generate_api, "synthesize_episode", return_value=1) as synthesize, \
+         patch.object(generate_api, "build_episode", return_value={"audio_path": "episode.mp3"}), \
+         patch.object(generate_api, "_finalize_synthesis_job"):
+        generate_api.execute_queued_job(job, dispatch=False)
+    assert synthesize.call_args.kwargs["tts_engine"] == expected
+
+
+@pytest.mark.parametrize("engine", ["fishs2pro", "drama3"])
+def test_approved_synthesis_keeps_tts_engine_after_source_job_expired(client, engine):
+    """元の生成ジョブが期限削除された後でも、エピソード側に保存した明示エンジンで合成する。"""
+    from app.api import generate as generate_api
+    from app.db.connection import get_db_connection
+
+    episode_id, _ = _episode_with_script()
+    (Path(__import__("os").environ["EPISODES_DIR"]) / str(episode_id) / "content_llm.json").write_text(
+        json.dumps({"provider": "codex", "model": None, "tts_engine": engine}), encoding="utf-8",
+    )
+    with get_db_connection() as conn:  # 元の生成ジョブは存在しない（期限削除済み）
+        assert conn.execute("SELECT 1 FROM generation_jobs WHERE episode_id=?", (episode_id,)).fetchone() is None
+    with patch("app.api.admin_script_review._validate_episode_script", return_value={"can_approve": True, "results": []}), \
+         patch("app.api.admin_script_review.dispatch_job"):
+        response = client.post(f"/admin/episodes/{episode_id}/approve")
+    assert response.status_code == 200
+    with get_db_connection() as conn:
+        job = conn.execute("SELECT * FROM generation_jobs WHERE id=?", (response.json()["job_id"],)).fetchone()
+    assert json.loads(job["payload"])["tts_engine"] == engine
+
+    with patch.object(generate_api, "DEFAULT_EPISODES_DIR", str(Path(__import__("os").environ["EPISODES_DIR"]))), \
+         patch("app.services.episode_category_service.select_episode_categories", return_value=[]), \
+         patch.object(generate_api, "synthesize_episode", return_value=1) as synthesize, \
+         patch.object(generate_api, "build_episode", return_value={"audio_path": "episode.mp3"}), \
+         patch.object(generate_api, "_finalize_synthesis_job"):
+        generate_api.execute_queued_job(job, dispatch=False)
+    assert synthesize.call_args.kwargs["tts_engine"] == engine

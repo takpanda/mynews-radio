@@ -153,7 +153,7 @@ def _extract_key_points(
 
 logger = logging.getLogger(__name__)
 
-# レビュー待ち→承認後のカテゴリ選定へ content LLM の選択を引き継ぐファイル（エピソードのディレクトリ内）
+# レビュー待ち→承認後のカテゴリ選定・合成へ content LLM と TTS エンジンの選択を引き継ぐファイル（エピソードのディレクトリ内）
 CONTENT_LLM_SELECTION_FILE = "content_llm.json"
 
 DEFAULT_EPISODES_DIR = os.environ.get("EPISODES_DIR", "data/episodes")
@@ -220,6 +220,7 @@ def _determine_tts_config(tts_engine: str | None = None) -> dict[str, Any]:
         else resolve_default_tts_engine(settings.default_tts_engine)
     )
     base_url = (
+        settings.drama3_base_url if engine == "drama3" else
         settings.fishs2pro_base_url if engine == "fishs2pro" else
         settings.aivispeech_base_url if engine == "aivispeech" else
         settings.voicevox_base_url
@@ -592,6 +593,8 @@ def run_radio_pipeline(
                     {
                         "provider": content_llm.name if content_llm else None,
                         "model": content_llm.model if content_llm else None,
+                        # 承認後の合成でも生成時のTTSエンジンを使うため、同じく期限切れに備えて保存する。
+                        "tts_engine": tts_config["tts_engine"],
                     },
                     f,
                 )

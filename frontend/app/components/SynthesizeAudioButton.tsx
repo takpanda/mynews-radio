@@ -3,6 +3,7 @@
 import { useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { describeGenerationError, synthesizeEpisodeStream } from '../lib/api'
+import { DEFAULT_TTS_ENGINE } from '../lib/tts-engines'
 
 interface Props {
   episodeId: number
@@ -50,7 +51,7 @@ export default function SynthesizeAudioButton({ episodeId, compact = false }: Pr
     idempotencyKeyRef.current = idempotencyKey
 
     try {
-      const response = await synthesizeEpisodeStream(episodeId, 'fishs2pro', idempotencyKey)
+      const response = await synthesizeEpisodeStream(episodeId, DEFAULT_TTS_ENGINE, idempotencyKey)
 
       if (!response.ok) {
         const errorBody = await response.text().catch(() => '')

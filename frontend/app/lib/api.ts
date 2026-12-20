@@ -1,3 +1,4 @@
+import { DEFAULT_TTS_ENGINE } from './tts-engines'
 export interface DuplicateEpisodeInfo {
   id: number
   status: string
@@ -461,7 +462,7 @@ function parseErrorCode(body: string): string | undefined {
   return undefined
 }
 
-export async function generateEpisode(date: string, maxArticles = 5, newsSource = 'hatena_bookmark', ttsEngine = 'fishs2pro', recreateSummary = false, url?: string, style?: 'solo' | 'dialogue', mcGender?: 'male' | 'female', settingsSnapshot?: ProgramSettings, idempotencyKey?: string, llmProvider?: string, llmModel?: string, summarizeProvider?: string, summarizeModel?: string, contentProvider?: string, contentModel?: string, programId?: string): Promise<GenerateResponse> {
+export async function generateEpisode(date: string, maxArticles = 5, newsSource = 'hatena_bookmark', ttsEngine: string = DEFAULT_TTS_ENGINE, recreateSummary = false, url?: string, style?: 'solo' | 'dialogue', mcGender?: 'male' | 'female', settingsSnapshot?: ProgramSettings, idempotencyKey?: string, llmProvider?: string, llmModel?: string, summarizeProvider?: string, summarizeModel?: string, contentProvider?: string, contentModel?: string, programId?: string): Promise<GenerateResponse> {
   const res = await fetch('/api/generate', {
     method: 'POST',
     headers: {
@@ -511,7 +512,7 @@ export async function searchEpisodesBySourceUrl(sourceUrl: string): Promise<Dupl
   return res.json() as Promise<DuplicateEpisodeInfo[]>
 }
 
-export async function synthesizeEpisodeStream(episodeId: number, ttsEngine = 'fishs2pro', idempotencyKey?: string): Promise<Response> {
+export async function synthesizeEpisodeStream(episodeId: number, ttsEngine: string = DEFAULT_TTS_ENGINE, idempotencyKey?: string): Promise<Response> {
   return fetch(`/api/episodes/${episodeId}/synthesize`, {
     method: 'POST',
     headers: {

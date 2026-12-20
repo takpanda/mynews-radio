@@ -27,7 +27,7 @@ from app.programs.serialization import program_profile_to_definition  # noqa: E4
 
 logger = logging.getLogger(__name__)
 
-_TTS_ENGINES = {"voicevox", "aivispeech", "fishs2pro"}
+_TTS_ENGINES = {"voicevox", "aivispeech", "fishs2pro", "drama3"}
 
 
 def resolve_batch_tts_engine() -> str:
@@ -63,7 +63,7 @@ def main() -> None:
         )
 
     # 定期ニュース生成はエンジン未指定時、API/UIとは別に batch_default_tts_engine
-    # (既定 fishs2pro) を使う。
+    # (既定 drama3) を使う。
     batch_tts_engine = resolve_batch_tts_engine()
 
     with get_db_connection() as conn:

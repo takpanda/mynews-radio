@@ -92,17 +92,34 @@ class TestConfigDefaults:
         monkeypatch.setenv("THUMBNAIL_ENQUEUE_TIMEOUT", "180")
         assert Settings().thumbnail_enqueue_timeout == 180.0
 
-    def test_default_tts_engine_is_fishs2pro(self):
-        """手動生成系の未指定時に使う既定値。"""
+    def test_default_tts_engine_is_drama3(self):
+        """手動生成系の未指定時に使う既定値。無効・不明値も drama3 へ解決する。"""
         from app.config import Settings, resolve_default_tts_engine
-        assert Settings().default_tts_engine == "fishs2pro"
-        assert resolve_default_tts_engine("aivispeech") == "fishs2pro"
-        assert resolve_default_tts_engine("voicevox") == "fishs2pro"
+        assert Settings().default_tts_engine == "drama3"
+        assert resolve_default_tts_engine(None) == "drama3"
+        assert resolve_default_tts_engine("unknown") == "drama3"
+        assert resolve_default_tts_engine("aivispeech") == "drama3"
+        assert resolve_default_tts_engine("voicevox") == "drama3"
+        # 明示された Fish S2 Pro / Drama 3 はそのまま使われる
+        assert resolve_default_tts_engine("fishs2pro") == "fishs2pro"
+        assert resolve_default_tts_engine("drama3") == "drama3"
 
-    def test_batch_default_tts_engine_is_fishs2pro(self):
+    def test_drama3_defaults_and_override(self, monkeypatch):
+        from app.config import Settings, SUPPORTED_TTS_ENGINES
+        for name in ("DRAMA3_BASE_URL", "DRAMA3_VOICE_MALE", "DRAMA3_VOICE_FEMALE"):
+            monkeypatch.delenv(name, raising=False)
+        settings = Settings(_env_file=None)
+        assert "drama3" in SUPPORTED_TTS_ENGINES
+        assert settings.drama3_base_url == "http://192.168.1.102:8899"
+        assert settings.drama3_voice_male == "male"
+        assert settings.drama3_voice_female == "morigawa"
+        monkeypatch.setenv("DRAMA3_BASE_URL", "http://drama3.local:9000")
+        assert Settings(_env_file=None).drama3_base_url == "http://drama3.local:9000"
+
+    def test_batch_default_tts_engine_is_drama3(self):
         """run_daily.py（定期ニュース生成）で tts_engine 未指定時に使う既定値。"""
         from app.config import Settings
-        assert Settings().batch_default_tts_engine == "fishs2pro"
+        assert Settings().batch_default_tts_engine == "drama3"
 
     def test_batch_default_tts_engine_can_be_overridden(self, monkeypatch):
         from app.config import Settings
@@ -157,6 +174,7 @@ for _var in OLLAMA_BASE_URL OLLAMA_MODEL OLLAMA_NUM_CTX DGX_HOST \
     VOICEVOX_BASE_URL VOICEVOX_SPEAKER_MALE VOICEVOX_SPEAKER_FEMALE \
     AIVISPEECH_BASE_URL AIVISPEECH_SPEAKER_MALE AIVISPEECH_SPEAKER_FEMALE \
     FISHS2PRO_BASE_URL FISHS2PRO_VOICE_MALE FISHS2PRO_VOICE_FEMALE \
+    DRAMA3_BASE_URL DRAMA3_VOICE_MALE DRAMA3_VOICE_FEMALE \
     BATCH_DEFAULT_TTS_ENGINE \
     SUMMARY_ARTICLE_MAX_CHARS \
     API_KEY CORS_ORIGINS VAPID_PRIVATE_KEY VAPID_CLAIMS_EMAIL; do
@@ -217,6 +235,7 @@ class TestCronEnvInjectionViaSubprocess:
         "VOICEVOX_BASE_URL", "VOICEVOX_SPEAKER_MALE", "VOICEVOX_SPEAKER_FEMALE",
         "AIVISPEECH_BASE_URL", "AIVISPEECH_SPEAKER_MALE", "AIVISPEECH_SPEAKER_FEMALE",
         "FISHS2PRO_BASE_URL", "FISHS2PRO_VOICE_MALE", "FISHS2PRO_VOICE_FEMALE",
+        "DRAMA3_BASE_URL", "DRAMA3_VOICE_MALE", "DRAMA3_VOICE_FEMALE",
         "BATCH_DEFAULT_TTS_ENGINE", "SUMMARY_ARTICLE_MAX_CHARS",
         "API_KEY", "CORS_ORIGINS",
     ]
@@ -236,7 +255,10 @@ class TestCronEnvInjectionViaSubprocess:
             "FISHS2PRO_BASE_URL": "http://192.168.1.102:8000",
             "FISHS2PRO_VOICE_MALE": "male",
             "FISHS2PRO_VOICE_FEMALE": "morigawa",
-            "BATCH_DEFAULT_TTS_ENGINE": "fishs2pro",
+            "DRAMA3_BASE_URL": "http://192.168.1.102:8899",
+            "DRAMA3_VOICE_MALE": "male",
+            "DRAMA3_VOICE_FEMALE": "morigawa",
+            "BATCH_DEFAULT_TTS_ENGINE": "drama3",
             "SUMMARY_ARTICLE_MAX_CHARS": "3500",
             "API_KEY": "test-key-123",
             "LM_STUDIO_API_KEY": "lm-secret",

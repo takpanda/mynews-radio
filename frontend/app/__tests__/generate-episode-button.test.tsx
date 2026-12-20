@@ -557,7 +557,7 @@ describe('GenerateEpisodeButton — パラメータすり替え防止', () => {
     expect(args[0]).toBeDefined()
     expect(args[1]).toBe(5)
     expect(args[2]).toBeUndefined()
-    expect(args[3]).toBe('fishs2pro')
+    expect(args[3]).toBe('drama3')
     expect(args[4]).toBe(false)
     expect(args[5]).toBe('https://example.com/original')
     expect(args[6]).toBeUndefined()
@@ -588,12 +588,14 @@ describe('GenerateEpisodeButton — 通常ラジオ生成（回帰）', () => {
     expect(mockSearchEpisodesBySourceUrl).not.toHaveBeenCalled()
   })
 
-  it('初期状態でFish S2 Proが選択されており、既定のまま生成するとfishs2proを生成APIへ送信する', async () => {
+  it('初期状態でDrama 3が選択されており、Fish S2 Proも選択可能。既定のまま生成するとdrama3を生成APIへ送信する', async () => {
     const user = userEvent.setup()
 
     render(<GenerateEpisodeButton />)
 
-    expect(screen.getByRole('radio', { name: /^Fish S2 Pro/ })).toBeChecked()
+    expect(screen.getByRole('radio', { name: /^Drama 3/ })).toBeChecked()
+    expect(screen.getByRole('radio', { name: /^Drama 3/ })).not.toBeDisabled()
+    expect(screen.getByRole('radio', { name: /^Fish S2 Pro/ })).not.toBeChecked()
     expect(screen.getByRole('radio', { name: /^Fish S2 Pro/ })).not.toBeDisabled()
     expect(screen.getByRole('radio', { name: /^VOICEVOX/ })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: /^AivisSpeech/ })).toBeInTheDocument()
@@ -601,10 +603,23 @@ describe('GenerateEpisodeButton — 通常ラジオ生成（回帰）', () => {
     await user.click(await radioButton())
 
     await waitFor(() => expect(mockGenerateEpisode).toHaveBeenCalled())
+    expect(mockGenerateEpisode.mock.calls[0][3]).toBe('drama3')
+  })
+
+  it('Fish S2 Proを明示選択して生成するとfishs2proを生成APIへ送信する', async () => {
+    const user = userEvent.setup()
+
+    render(<GenerateEpisodeButton />)
+
+    await user.click(screen.getByRole('radio', { name: /^Fish S2 Pro/ }))
+    expect(screen.getByRole('radio', { name: /^Fish S2 Pro/ })).toBeChecked()
+    await user.click(await radioButton())
+
+    await waitFor(() => expect(mockGenerateEpisode).toHaveBeenCalled())
     expect(mockGenerateEpisode.mock.calls[0][3]).toBe('fishs2pro')
   })
 
-  it('VOICEVOX・AivisSpeechはグレーアウトされ選択できず、生成すると常にfishs2proを生成APIへ送信する', async () => {
+  it('VOICEVOX・AivisSpeechはグレーアウトされ選択できず、生成すると常にdrama3を生成APIへ送信する', async () => {
     const user = userEvent.setup()
 
     render(<GenerateEpisodeButton />)
@@ -622,7 +637,7 @@ describe('GenerateEpisodeButton — 通常ラジオ生成（回帰）', () => {
     await user.click(await radioButton())
 
     await waitFor(() => expect(mockGenerateEpisode).toHaveBeenCalled())
-    expect(mockGenerateEpisode.mock.calls[0][3]).toBe('fishs2pro')
+    expect(mockGenerateEpisode.mock.calls[0][3]).toBe('drama3')
   })
 })
 
@@ -1057,7 +1072,7 @@ describe('GenerateEpisodeButton — 番組選択式の生成UI', () => {
     expect(args[5]).toBeUndefined()
     expect(args[6]).toBeUndefined()
     expect(args[7]).toBeUndefined()
-    expect(args[3]).toBe('fishs2pro')
+    expect(args[3]).toBe('drama3')
   })
 
   it('解説番組を選んだ時だけURL入力が表示される', async () => {

@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'react-hot-toast'
 import { generateEpisode, fetchEpisode, fetchLlmProviders, searchEpisodesBySourceUrl, GenerationError, type EpisodeListItem, type DuplicateEpisodeInfo, type LlmProvider } from '../lib/api'
-import { DISABLED_TTS_ENGINE_MESSAGE, isTtsDisabled } from '../lib/tts-engines'
+import { DEFAULT_TTS_ENGINE, DISABLED_TTS_ENGINE_MESSAGE, FALLBACK_TTS_ENGINE, isTtsDisabled, type GenerationTtsEngine } from '../lib/tts-engines'
 import DuplicateUrlConfirmDialog from './DuplicateUrlConfirmDialog'
 import ProgramSettingsPanel from './ProgramSettingsPanel'
 import TopicSettingsPanel from './TopicSettingsPanel'
@@ -312,7 +312,7 @@ function RadioDot({ checked }: { checked: boolean }) {
 interface GenerationParams {
   url: string
   programId: string
-  ttsEngine: 'voicevox' | 'aivispeech' | 'fishs2pro'
+  ttsEngine: GenerationTtsEngine
   maxArticles: number
   recreateSummary: boolean
   settingsSnapshot?: ProgramSettings
@@ -345,7 +345,7 @@ export default function GenerateEpisodeButton({ episodes, isAuthenticated = true
   const [programsError, setProgramsError] = useState<string | null>(null)
   const [programId, setProgramId] = useState('')
   const [recreateSummary, setRecreateSummary] = useState(false)
-  const [ttsEngine, setTtsEngine] = useState<'voicevox' | 'aivispeech' | 'fishs2pro'>('fishs2pro')
+  const [ttsEngine, setTtsEngine] = useState<GenerationTtsEngine>(DEFAULT_TTS_ENGINE)
   const [maxArticles, setMaxArticles] = useState(5)
   const [programSettings, setProgramSettings] = useState<ProgramSettings | null>(null)
   const [appliedSettings, setAppliedSettings] = useState<ProgramSettings | null>(null)
@@ -630,8 +630,8 @@ export default function GenerateEpisodeButton({ episodes, isAuthenticated = true
     const url = params ? params.url : (isUrlMode ? urlInput.trim() : undefined)
     const selectedProgramId = params ? params.programId : programId
     const requestedEngine = params ? params.ttsEngine : ttsEngine
-    // 無効化エンジン（DISABLED_TTS_ENGINES）はUI上も選択できないが、念のため送信直前にもfishs2proへ強制する（BEE-1075）。
-    const engine = isTtsDisabled(requestedEngine) ? 'fishs2pro' : requestedEngine
+    // 無効化エンジン（DISABLED_TTS_ENGINES）はUI上も選択できないが、念のため送信直前にも既定エンジンへ強制する（BEE-1075）。
+    const engine = isTtsDisabled(requestedEngine) ? FALLBACK_TTS_ENGINE : requestedEngine
     const articles = params ? params.maxArticles : maxArticles
     const recreate = params ? params.recreateSummary : recreateSummary
     const llmWasTouched = params ? params.llmTouched : llmTouched
@@ -1159,6 +1159,25 @@ export default function GenerateEpisodeButton({ episodes, isAuthenticated = true
                   </span>
                 </span>
                 <RadioDot checked={ttsEngine === 'aivispeech'} />
+              </label>
+
+              <label className={`flex cursor-pointer items-start justify-between gap-2 rounded-xl border p-3 transition ${optionCardClass(ttsEngine === 'drama3', isLoading)}`}>
+                <input
+                  type="radio"
+                  name="ttsEngine"
+                  value="drama3"
+                  checked={ttsEngine === 'drama3'}
+                  onChange={() => setTtsEngine('drama3')}
+                  disabled={isLoading}
+                  className="sr-only"
+                />
+                <span>
+                  <span className="block text-sm font-medium text-slate-900">Drama 3</span>
+                  <span className="mt-0.5 block text-xs leading-5 text-slate-500">
+                    既定のエンジンです。自然で明瞭なイントネーションで読み上げます。
+                  </span>
+                </span>
+                <RadioDot checked={ttsEngine === 'drama3'} />
               </label>
 
               <label className={`flex cursor-pointer items-start justify-between gap-2 rounded-xl border p-3 transition ${optionCardClass(ttsEngine === 'fishs2pro', isLoading)}`}>

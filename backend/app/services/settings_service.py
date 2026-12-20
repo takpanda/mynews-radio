@@ -310,6 +310,10 @@ def resolve_tts_speakers(
     （呼び出し側がこの関数の結果を明示引数として渡すのはその契約の範囲内）。
     """
     vs = voice_settings if voice_settings is not None else get_voice_settings_or_default()
+    if engine == "drama3":
+        # Drama 3 の話者は設定（環境変数）のみ。DB の保存値は持たない。
+        cfg = get_settings()
+        return cfg.drama3_voice_male, cfg.drama3_voice_female
     if engine == "fishs2pro":
         return vs.fishs2pro_voice_male, vs.fishs2pro_voice_female
     if engine == "voicevox":

@@ -216,6 +216,8 @@ def profile_voice_overrides(profile: ProgramProfile, engine: str) -> dict[str, i
     """Return per-cast voice values configured for the selected TTS engine."""
     field_by_engine = {
         "fishs2pro": "voice_fishs2pro",
+        # Drama 3 は Fish S2 Pro サーバーと同じボイス名を使うため同じ値を流用する。
+        "drama3": "voice_fishs2pro",
         "aivispeech": "voice_aivispeech",
         "voicevox": "voice_voicevox",
     }
