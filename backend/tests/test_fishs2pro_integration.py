@@ -279,23 +279,23 @@ def test_unset_generate_request_passes_configured_default_to_pipeline():
     assert pipeline.call_args.kwargs["tts_engine"] == "fishs2pro"
 
 
-def test_unset_generate_request_uses_fishs2pro_with_real_settings(tmp_path):
-    """未指定のPOST /generateはFish S2 Proを使用する。"""
+def test_unset_generate_request_uses_drama3_with_real_settings(tmp_path):
+    """未指定のPOST /generateはDrama 3を使用する。"""
     from app.api import generate as generate_api
     from app.config import Settings
     from app.services.episode_service import EpisodeService
 
-    assert Settings().default_tts_engine == "fishs2pro"
+    assert Settings().default_tts_engine == "drama3"
     episode_id, _ = EpisodeService().create_radio_episode("2099-01-03")
 
     with patch.object(generate_api, "run_radio_pipeline", return_value={"audio_path": "episode.mp3"}) as pipeline:
         generate_api._run_generation(episode_id, generate_api.GenerateRequest(date="2099-01-03"))
 
-    assert pipeline.call_args.kwargs["tts_engine"] == "fishs2pro"
+    assert pipeline.call_args.kwargs["tts_engine"] == "drama3"
 
 
-def test_unset_resynthesize_request_uses_fishs2pro_with_real_settings(tmp_path):
-    """未指定の再合成APIはFish S2 Proを使用する。"""
+def test_unset_resynthesize_request_uses_drama3_with_real_settings(tmp_path):
+    """未指定の再合成APIはDrama 3を使用する。"""
     from app.api import generate as generate_api
     from app.services.episode_service import EpisodeService
 
@@ -309,7 +309,7 @@ def test_unset_resynthesize_request_uses_fishs2pro_with_real_settings(tmp_path):
          patch.object(generate_api, "build_episode", return_value={"audio_path": "episode.mp3"}):
         list(generate_api._stream_synthesize(episode_id, generate_api.SynthesizeRequest()))
 
-    assert synthesize.call_args.kwargs["tts_engine"] == "fishs2pro"
+    assert synthesize.call_args.kwargs["tts_engine"] == "drama3"
 
 
 def test_stream_synthesize_applies_program_snapshot_cast_voices(tmp_path):

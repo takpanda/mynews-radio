@@ -9,9 +9,10 @@ import logging
 # Ensure the backend root is on sys.path so `app.config` resolves.
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from app.config import get_settings, resolve_default_tts_engine
+from app.config import FISH_FAMILY_TTS_ENGINES, get_settings, resolve_default_tts_engine
 from app.services import generation_log_service as log_service
 from app.services.ffmpeg_service import convert_to_wav
+from app.services.drama3_client import Drama3Client
 from app.services.fishs2pro_client import FishS2ProClient
 from app.services.settings_service import resolve_tts_speakers
 from app.services.voicevox_client import DELIVERY_PARAMS, VoicevoxClient
@@ -37,7 +38,7 @@ _FISHS2PRO_RETRY_WAIT_SECONDS = 5.0
 
 
 def _synthesize_line_with_retry(
-    client: FishS2ProClient,
+    client: FishS2ProClient | Drama3Client,
     text: str,
     speaker: str,
     filepath: str,
@@ -167,18 +168,21 @@ def synthesize_episode(
     settings = get_settings()
     engine = tts_engine or resolve_default_tts_engine(settings.default_tts_engine)
     default_engine_is_aivispeech = engine == "aivispeech"
-    is_fishs2pro = engine == "fishs2pro"
+    is_drama3 = engine == "drama3"
+    # Fish S2 Pro / Drama 3 は同じ API 形状のため、リトライ・44.1kHz正規化等を共有する。
+    is_fishs2pro = engine in FISH_FAMILY_TTS_ENGINES
     saved_fishs2pro_speakers = None
-    if is_fishs2pro and (speaker_male is None or speaker_female is None):
+    if engine == "fishs2pro" and (speaker_male is None or speaker_female is None):
         # 直接呼び出し（日次バッチ等）では話者が引数に渡されないため、
         # user_settings を参照する。読取失敗・不正値時はサービス側でconfigへ
         # フォールバックするので、音声生成自体は継続できる。
         saved_fishs2pro_speakers = resolve_tts_speakers("fishs2pro")
-    fishs2pro_speaker_male = settings.fishs2pro_voice_male
-    fishs2pro_speaker_female = settings.fishs2pro_voice_female
+    fishs2pro_speaker_male = settings.drama3_voice_male if is_drama3 else settings.fishs2pro_voice_male
+    fishs2pro_speaker_female = settings.drama3_voice_female if is_drama3 else settings.fishs2pro_voice_female
     if saved_fishs2pro_speakers is not None:
         fishs2pro_speaker_male, fishs2pro_speaker_female = saved_fishs2pro_speakers
     effective_base_url = base_url if base_url is not None else (
+        settings.drama3_base_url if is_drama3 else
         settings.fishs2pro_base_url if is_fishs2pro else
         settings.aivispeech_base_url if default_engine_is_aivispeech else settings.voicevox_base_url
     )
@@ -227,7 +231,8 @@ def synthesize_episode(
         wav_dir = os.path.join(directory, "lines")
         os.makedirs(wav_dir, exist_ok=True)
 
-        client = FishS2ProClient(
+        client_cls = Drama3Client if is_drama3 else FishS2ProClient
+        client = client_cls(
             effective_base_url,
             voice_male=effective_speaker_male,
             voice_female=effective_speaker_female,

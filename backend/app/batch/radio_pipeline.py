@@ -220,6 +220,7 @@ def _determine_tts_config(tts_engine: str | None = None) -> dict[str, Any]:
         else resolve_default_tts_engine(settings.default_tts_engine)
     )
     base_url = (
+        settings.drama3_base_url if engine == "drama3" else
         settings.fishs2pro_base_url if engine == "fishs2pro" else
         settings.aivispeech_base_url if engine == "aivispeech" else
         settings.voicevox_base_url

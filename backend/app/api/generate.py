@@ -54,8 +54,8 @@ from app.programs.serialization import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-TTS_ENGINES = {"voicevox", "aivispeech", "fishs2pro"}
-DISABLED_TTS_MESSAGE = "この TTS エンジンは現在無効です。Fish S2 Pro を指定してください。"
+TTS_ENGINES = {"voicevox", "aivispeech", "fishs2pro", "drama3"}
+DISABLED_TTS_MESSAGE = "この TTS エンジンは現在無効です。Drama 3 または Fish S2 Pro を指定してください。"
 
 
 def _resolve_tts_engine(request_engine: str | None, default_engine: str) -> str:
@@ -206,7 +206,7 @@ class GenerateRequest(BaseModel):
     max_articles: int | None = Field(default=None, ge=1, le=50)
     duration_minutes: int | None = Field(default=None, ge=1, le=640)
     news_source: str = Field(default="hatena_bookmark", description="ニュースソース (hatena_bookmark | hatena_hotentry_all | yahoo_news)")
-    tts_engine: str | None = Field(default=None, description="TTSエンジン (fishs2pro)。未指定時はFish S2 Proを使用")
+    tts_engine: str | None = Field(default=None, description="TTSエンジン (drama3 / fishs2pro)。未指定時はDrama 3を使用")
     url: str | None = Field(default=None, description="解説対象の記事URL（指定時はnews_sourceは無視）")
     style: str = Field(default="solo", description="解説スタイル (solo | dialogue)")
     mc_gender: str = Field(default="male", description="MC性別 (male | female)")
@@ -613,6 +613,7 @@ def _run_commentary_generation(episode_id: int, body: GenerateRequest) -> None:
         settings = get_settings()
         tts_engine = _resolve_tts_engine(body.tts_engine, settings.default_tts_engine)
         tts_base_url = (
+            settings.drama3_base_url if tts_engine == "drama3" else
             settings.fishs2pro_base_url if tts_engine == "fishs2pro" else
             settings.aivispeech_base_url if tts_engine == "aivispeech" else
             settings.voicevox_base_url
@@ -955,7 +956,7 @@ def execute_queued_job(job, *, dispatch: bool = True) -> JobClaim | None:
 
 class SynthesizeRequest(BaseModel):
     """音声合成リクエスト"""
-    tts_engine: str | None = Field(default=None, description="TTSエンジン (fishs2pro)。未指定時はFish S2 Proを使用")
+    tts_engine: str | None = Field(default=None, description="TTSエンジン (drama3 / fishs2pro)。未指定時はDrama 3を使用")
 
 
 def _persist_episode_categories(
@@ -1004,7 +1005,10 @@ def _stream_synthesize(
 
     settings = get_settings()
     tts_engine = _resolve_tts_engine(body.tts_engine, settings.default_tts_engine)
-    if tts_engine == "fishs2pro":
+    if tts_engine == "drama3":
+        tts_base_url = settings.drama3_base_url
+        tts_engine_label = "Drama 3"
+    elif tts_engine == "fishs2pro":
         tts_base_url = settings.fishs2pro_base_url
         tts_engine_label = "Fish S2 Pro"
     elif tts_engine == "aivispeech":

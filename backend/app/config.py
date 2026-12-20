@@ -4,15 +4,20 @@ from pydantic_settings import BaseSettings
 
 
 FISHS2PRO_TTS_ENGINE = "fishs2pro"
+DRAMA3_TTS_ENGINE = "drama3"
 DISABLED_TTS_ENGINES = frozenset({"aivispeech", "voicevox"})
-SUPPORTED_TTS_ENGINES = frozenset({FISHS2PRO_TTS_ENGINE, "aivispeech", "voicevox"})
+SUPPORTED_TTS_ENGINES = frozenset(
+    {DRAMA3_TTS_ENGINE, FISHS2PRO_TTS_ENGINE, "aivispeech", "voicevox"}
+)
+# Fish S2 Pro と同じ API 形状・運用（無音付与・リトライ・44.1kHz）を共有するエンジン。
+FISH_FAMILY_TTS_ENGINES = frozenset({DRAMA3_TTS_ENGINE, FISHS2PRO_TTS_ENGINE})
 
 
 def resolve_default_tts_engine(engine: str | None) -> str:
     """無効・不明な設定値を、現在利用可能な既定エンジンへ解決する。"""
     if engine in SUPPORTED_TTS_ENGINES and engine not in DISABLED_TTS_ENGINES:
         return engine
-    return FISHS2PRO_TTS_ENGINE
+    return DRAMA3_TTS_ENGINE
 
 
 class Settings(BaseSettings):
@@ -60,6 +65,9 @@ class Settings(BaseSettings):
     fishs2pro_base_url: str = "http://192.168.1.102:8000"
     fishs2pro_voice_male: str = "male"
     fishs2pro_voice_female: str = "morigawa"
+    drama3_base_url: str = "http://192.168.1.102:8899"
+    drama3_voice_male: str = "male"
+    drama3_voice_female: str = "morigawa"
     fishs2pro_voice_sample_dir: str = "/app/data/voice-samples"
     mc_photos_dir: str = "/app/data/mc-photos"
     thumbnail_service_url: str = "http://192.168.1.102:8501"
@@ -73,10 +81,10 @@ class Settings(BaseSettings):
     api_key: str = ""
     proxy_client_ip_hmac_secret: str = ""
     cookie_secure: bool = True
-    default_tts_engine: str = FISHS2PRO_TTS_ENGINE
+    default_tts_engine: str = DRAMA3_TTS_ENGINE
     # 定期ニュース生成（run_daily.py）でエンジン未指定時に使う既定値。
-    # 未指定時は default_tts_engine と同じく Fish S2 Pro を使用する。
-    batch_default_tts_engine: str = FISHS2PRO_TTS_ENGINE
+    # 未指定時は default_tts_engine と同じく Drama 3 を使用する。
+    batch_default_tts_engine: str = DRAMA3_TTS_ENGINE
     episode_retention_days: int = 30
     jingle_opening_path: str = "/app/data/jingles/opening.mp3"
     jingle_ending_path: str = "/app/data/jingles/ending.mp3"

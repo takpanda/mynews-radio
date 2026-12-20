@@ -52,6 +52,9 @@
 | `AIVISPEECH_BASE_URL` | AivisSpeech API のエンドポイント | `http://192.168.1.102:10101` |
 | `AIVISPEECH_SPEAKER_MALE` | AivisSpeech 男性話者 ID | `1310138976`（阿井田茂） |
 | `AIVISPEECH_SPEAKER_FEMALE` | AivisSpeech 女性話者 ID | `1388823424`（湊音エル） |
+| `DRAMA3_BASE_URL` | Drama 3 TTS API のエンドポイント（既定エンジン） | `http://192.168.1.102:8899` |
+| `DRAMA3_VOICE_MALE` | Drama 3 男性ボイス名 | `male` |
+| `DRAMA3_VOICE_FEMALE` | Drama 3 女性ボイス名 | `morigawa` |
 | `FISHS2PRO_BASE_URL` | Fish S2 Pro TTS API のエンドポイント | `http://192.168.1.102:8000` |
 | `FISHS2PRO_VOICE_MALE` | Fish S2 Pro 男性ボイス名（論理話者 `male` → 送信するサーバーボイス名） | `male` |
 | `FISHS2PRO_VOICE_FEMALE` | Fish S2 Pro 女性ボイス名（論理話者 `female` → 送信するサーバーボイス名） | `morigawa`（森川夕貴クローン） |
@@ -68,8 +71,8 @@
 | `VAPID_PRIVATE_KEY` | Web Push送信用VAPID秘密鍵（ログへ出力しない）。cron環境へ自動注入。未設定時は配信バッチがスキップ | 空文字（未設定時は配信スキップ） |
 | `VAPID_CLAIMS_EMAIL` | Web Push VAPID claims の連絡先メールアドレス。`VAPID_PRIVATE_KEY` と併せて設定必須 | 空文字（未設定時は配信スキップ） |
 | `PUSH_RATE_LIMIT` | Web Push購読登録・解除APIのレート制限 | `30/minute` |
-| `DEFAULT_TTS_ENGINE` | `tts_engine` 未指定時に使う既定 TTS エンジン (`fishs2pro` / `aivispeech` / `voicevox`)。`POST /generate`・`POST /episodes/:id/synthesize` など手動生成系に適用 | `aivispeech` |
-| `BATCH_DEFAULT_TTS_ENGINE` | 定期ニュース生成（`run_daily.py`）でエンジン未指定時に使う既定 TTS エンジン (`fishs2pro` / `aivispeech` / `voicevox`) | `fishs2pro` |
+| `DEFAULT_TTS_ENGINE` | `tts_engine` 未指定時に使う既定 TTS エンジン (`drama3` / `fishs2pro` / `aivispeech` / `voicevox`)。`POST /generate`・`POST /episodes/:id/synthesize` など手動生成系に適用 | `drama3` |
+| `BATCH_DEFAULT_TTS_ENGINE` | 定期ニュース生成（`run_daily.py`）でエンジン未指定時に使う既定 TTS エンジン (`drama3` / `fishs2pro` / `aivispeech` / `voicevox`) | `drama3` |
 | `CRON_SCHEDULE` | バッチ実行スケジュール（cron 形式） | `0 6 * * *` |
 | `DIGEST_CRON_SCHEDULE` | 週末ダイジェスト（`run_weekly_digest.py`）の実行スケジュール（cron 形式、コンテナcronはUTC基準） | `0 23 * * 6`（日曜 8:00 JST） |
 | `EPISODE_RETENTION_DAYS` | エピソード保持日数 | `30` |
@@ -238,11 +241,12 @@ BATCH_DATE=2026-11-22 python3 -m app.batch.run_weekly_digest
 
 音声合成エンジンの既定値は、経路によって別々の環境変数で切替できます:
 
-- `BATCH_DEFAULT_TTS_ENGINE`（既定 `fishs2pro`） — 定期ニュース生成（`run_daily.py`）で `tts_engine` 未指定時に使用
-- `DEFAULT_TTS_ENGINE`（既定 `aivispeech`） — `POST /generate`・`POST /episodes/:id/synthesize` など手動生成系で `tts_engine` 未指定時に使用
+- `BATCH_DEFAULT_TTS_ENGINE`（既定 `drama3`） — 定期ニュース生成（`run_daily.py`）で `tts_engine` 未指定時に使用
+- `DEFAULT_TTS_ENGINE`（既定 `drama3`） — `POST /generate`・`POST /episodes/:id/synthesize` など手動生成系で `tts_engine` 未指定時に使用
 
 | 値 | エンジン | 説明 |
 |---|---|---|
+| `drama3` | Drama 3（既定） | Fish S2 Pro サーバーと同形状の API（`:8899`）。ボイス名は Fish S2 Pro と共通 |
 | `fishs2pro` | Fish S2 Pro | 女性MC（森川夕貴クローン）＋男性MCの音声合成 |
 | `aivispeech` | AivisSpeech | 高品質な日本語音声合成 |
 | `voicevox` | VOICEVOX | オープンソース TTS エンジン |

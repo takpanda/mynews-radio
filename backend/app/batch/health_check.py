@@ -10,6 +10,7 @@ sys.path.insert(0, __import__("os").path.join(__import__("os").path.dirname(__fi
 
 from app.config import get_settings, resolve_default_tts_engine  # noqa: E402
 from app.services.ollama_client import OllamaClient  # noqa: E402
+from app.services.drama3_client import Drama3Client  # noqa: E402
 from app.services.fishs2pro_client import FishS2ProClient  # noqa: E402
 from app.services.voicevox_client import VoicevoxClient  # noqa: E402
 
@@ -34,7 +35,14 @@ def health_check_ollama(base_url: str, model: str) -> Dict[str, str]:
 
 def health_check_tts(base_url: str, engine: str) -> Dict[str, str]:
     """TTS エンジンのヘルスチェックを実行して結果をログに記録する."""
-    if engine == "fishs2pro":
+    if engine == "drama3":
+        settings = get_settings()
+        client = Drama3Client(
+            base_url,
+            voice_male=settings.drama3_voice_male,
+            voice_female=settings.drama3_voice_female,
+        )
+    elif engine == "fishs2pro":
         settings = get_settings()
         client = FishS2ProClient(
             base_url,
@@ -87,7 +95,9 @@ if __name__ == "__main__":
     )
     settings = get_settings()
     engine = resolve_default_tts_engine(settings.default_tts_engine)
-    if engine == "fishs2pro":
+    if engine == "drama3":
+        tts_url = settings.drama3_base_url
+    elif engine == "fishs2pro":
         tts_url = settings.fishs2pro_base_url
     else:
         tts_url = settings.aivispeech_base_url if engine == "aivispeech" else settings.voicevox_base_url

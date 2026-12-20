@@ -56,7 +56,7 @@ class TestGenerateEndpoint:
 
         assert response.status_code == 400
         assert response.json() == {
-            "detail": "この TTS エンジンは現在無効です。Fish S2 Pro を指定してください。"
+            "detail": "この TTS エンジンは現在無効です。Drama 3 または Fish S2 Pro を指定してください。"
         }
         claim_job.assert_not_called()
         from app.db.connection import get_db_connection
@@ -155,7 +155,7 @@ class TestGenerateEndpoint:
 
         assert response.status_code == 400
         assert response.json() == {
-            "detail": "この TTS エンジンは現在無効です。Fish S2 Pro を指定してください。"
+            "detail": "この TTS エンジンは現在無効です。Drama 3 または Fish S2 Pro を指定してください。"
         }
         claim_job.assert_not_called()
 
@@ -861,10 +861,10 @@ class TestRadioPipelineArgPropagation:
     @patch("app.batch.radio_pipeline.review_script", return_value={"revised": False, "review_count": 0})
     @patch("app.batch.radio_pipeline.build_episode", return_value={"audio_path": "ep.mp3"})
     def test_tts_default_aivispeech_when_unspecified(self, mock_build, mock_review, mock_gen, mock_sum, mock_import):
-        """tts_engine 未指定時は Fish S2 Pro が使われる。
+        """tts_engine 未指定時は Drama 3 が使われる。
 
-        定期ニュース生成(run_daily.py)は batch_default_tts_engine (fishs2pro) を
-        明示的に渡すため、この既定値も Fish S2 Pro。
+        定期ニュース生成(run_daily.py)は batch_default_tts_engine (drama3) を
+        明示的に渡すため、この既定値も Drama 3。
         """
         from app.batch.radio_pipeline import run_radio_pipeline
         from app.services.episode_service import EpisodeService
@@ -881,10 +881,10 @@ class TestRadioPipelineArgPropagation:
         mock_synth.assert_called_once()
         _call_kwargs = mock_synth.call_args[1]
         settings = Settings()
-        assert _call_kwargs["base_url"] == settings.fishs2pro_base_url
-        assert _call_kwargs["speaker_male"] == settings.fishs2pro_voice_male
-        assert _call_kwargs["speaker_female"] == settings.fishs2pro_voice_female
-        assert _call_kwargs["tts_engine"] == "fishs2pro"
+        assert _call_kwargs["base_url"] == settings.drama3_base_url
+        assert _call_kwargs["speaker_male"] == settings.drama3_voice_male
+        assert _call_kwargs["speaker_female"] == settings.drama3_voice_female
+        assert _call_kwargs["tts_engine"] == "drama3"
 
     @patch("app.batch.radio_pipeline.import_articles_by_source", return_value=(3, 0))
     @patch("app.batch.radio_pipeline.summarize_articles", return_value=5)
@@ -948,8 +948,8 @@ class TestRunGenerationArgPropagation:
         mock_pipeline.assert_not_called()
 
     @patch("app.api.generate.run_radio_pipeline", return_value={"audio_path": "ep.mp3"})
-    def test_default_tts_engine_fishs2pro_from_request(self, mock_pipeline):
-        """POST /generate で tts_engine 未指定時は Fish S2 Pro を使用する。"""
+    def test_default_tts_engine_drama3_from_request(self, mock_pipeline):
+        """POST /generate で tts_engine 未指定時は Drama 3 を使用する。"""
         from app.api.generate import _run_generation, GenerateRequest
         from app.services.episode_service import EpisodeService
 
@@ -960,7 +960,7 @@ class TestRunGenerationArgPropagation:
         _run_generation(ep_id, body)
 
         mock_pipeline.assert_called_once()
-        assert mock_pipeline.call_args[1]["tts_engine"] == "fishs2pro"
+        assert mock_pipeline.call_args[1]["tts_engine"] == "drama3"
 
     @patch("app.api.generate.run_radio_pipeline", return_value={"audio_path": "ep.mp3"})
     def test_news_source_passed_to_pipeline(self, mock_pipeline):
@@ -1016,13 +1016,13 @@ class TestDetermineTtsConfig:
         from app.batch.radio_pipeline import _determine_tts_config
 
         config = _determine_tts_config("invalid_engine")
-        assert config["tts_engine"] == "fishs2pro"
+        assert config["tts_engine"] == "drama3"
 
     def test_none_engine_uses_default(self):
         from app.batch.radio_pipeline import _determine_tts_config
 
         config = _determine_tts_config(None)
-        assert config["tts_engine"] == "fishs2pro"
+        assert config["tts_engine"] == "drama3"
 
 
 class TestRunDailyTtsEngineDefault:
@@ -1030,8 +1030,8 @@ class TestRunDailyTtsEngineDefault:
 
     @patch("app.batch.run_daily.EpisodeService.create_radio_episode", return_value=(99, 0))
     @patch("app.batch.run_daily.setup_daily_logging")
-    def test_batch_defaults_to_fishs2pro_when_unspecified(self, mock_log, mock_create):
-        """batch_default_tts_engine (既定 fishs2pro) がキューペイロードへ保存される。"""
+    def test_batch_defaults_to_drama3_when_unspecified(self, mock_log, mock_create):
+        """batch_default_tts_engine (既定 drama3) がキューペイロードへ保存される。"""
         from app.services.generation_control import JobClaim
 
         with patch("app.batch.run_daily.enqueue_job", return_value=JobClaim(1, None, status="active")) as mock_enqueue, \
@@ -1039,7 +1039,7 @@ class TestRunDailyTtsEngineDefault:
             from app.batch.run_daily import main
             main()
 
-        assert mock_enqueue.call_args.args[3]["tts_engine"] == "fishs2pro"
+        assert mock_enqueue.call_args.args[3]["tts_engine"] == "drama3"
 
     @patch("app.batch.run_daily.EpisodeService.create_radio_episode", return_value=(99, 0))
     @patch("app.batch.run_daily.setup_daily_logging")
@@ -1055,7 +1055,7 @@ class TestRunDailyTtsEngineDefault:
             from app.batch.run_daily import main
             main()
 
-        assert mock_enqueue.call_args.args[3]["tts_engine"] == "fishs2pro"
+        assert mock_enqueue.call_args.args[3]["tts_engine"] == "drama3"
 
 
 class TestRunDailyFailureModes:

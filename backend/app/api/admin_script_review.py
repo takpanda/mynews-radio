@@ -435,7 +435,13 @@ def preview_audio(episode_id: int, idx: int, user_id: Annotated[int, Depends(req
         raise HTTPException(status_code=422, detail="Script line has no speakable text")
     settings = get_settings()
     engine = resolve_default_tts_engine(settings.default_tts_engine)
-    if engine == "fishs2pro":
+    if engine == "drama3":
+        from app.services.drama3_client import Drama3Client
+        from app.services.settings_service import resolve_tts_speakers
+        male, female = resolve_tts_speakers(engine)
+        client = Drama3Client(settings.drama3_base_url, voice_male=male, voice_female=female)
+        speaker = "female" if str(line.get("speaker", "male")).lower() in {"female", "woman", "f"} else "male"
+    elif engine == "fishs2pro":
         from app.services.fishs2pro_client import FishS2ProClient
         from app.services.settings_service import resolve_tts_speakers
         male, female = resolve_tts_speakers(engine)
