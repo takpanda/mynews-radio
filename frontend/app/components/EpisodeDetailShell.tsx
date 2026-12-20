@@ -153,7 +153,7 @@ export default function EpisodeDetailShell({ episode, script, articles, episodeI
               解説
             </span>
           )}
-          {episode.mcDisplayName?.trim() && (
+          {isAuthenticated && episode.mcDisplayName?.trim() && (
             <span
               className="inline-flex max-w-full whitespace-normal break-all rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600"
               title="MC"
@@ -162,7 +162,7 @@ export default function EpisodeDetailShell({ episode, script, articles, episodeI
               MC: {episode.mcDisplayName.trim()}
             </span>
           )}
-          {(episode.mcCast ?? []).map((member) => (
+          {isAuthenticated && (episode.mcCast ?? []).map((member) => (
             <McAvatar key={`${member.key}:${member.mc_id}`} member={member} />
           ))}
           {episode.llmModel?.trim() && (
